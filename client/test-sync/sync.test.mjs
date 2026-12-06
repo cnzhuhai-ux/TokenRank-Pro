@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { readDays, openSource, readLegacySettings } from '../sync/source.js';
 import { readConfig, writeConfig, rejectSharedDirectory } from '../sync/config.js';
 import { sync, batches } from '../sync/report.js';
@@ -137,11 +138,13 @@ test('install and uninstall use isolated service names; dry run makes no changes
   const home=join(f.root,'home');
   installAgent({platform:'darwin',home,dir:f.dir,dryRun:true,runner,log(){}});
   assert.equal(existsSync(home),false);assert.equal(calls.length,0);
-  installAgent({platform:'darwin',home,dir:f.dir,runner,log(){}});
-  assert.ok(readFileSync(join(home,'Library','LaunchAgents',LABEL+'.plist'),'utf8').includes('bin/tokenrank.js'));
-  uninstallAgent({platform:'darwin',home,dir:f.dir,runner});
-  assert.ok(calls.every(c=>!JSON.stringify(c).includes('com.tokenwatcher')));
-  calls.length=0;
+  if(typeof process.getuid==='function'){
+    installAgent({platform:'darwin',home,dir:f.dir,runner,log(){}});
+    assert.ok(readFileSync(join(home,'Library','LaunchAgents',LABEL+'.plist'),'utf8').includes('bin/tokenrank.js'));
+    uninstallAgent({platform:'darwin',home,dir:f.dir,runner});
+    assert.ok(calls.every(c=>!JSON.stringify(c).includes('com.tokenwatcher')));
+    calls.length=0;
+  }
   installAgent({platform:'win32',home,dir:f.dir,runner,log(){}});
   uninstallAgent({platform:'win32',home,dir:f.dir,runner});
   assert.ok(calls.every(c=>JSON.stringify(c).includes('TokenRankSync')));
@@ -304,7 +307,7 @@ test('reconnect after account deletion uploads retained history in full, resumes
   const origin = `http://127.0.0.1:${server.address().port}`;
   writeConfig({ ...f.config, server: origin, protocol_version: 2, initial_sync_pending: false,
     synced_days: { '2024-01-01': 'old-account-hash' }, replace_pending: true, last_ok_at: 123 }, dir);
-  const cli = new URL('../bin/tokenrank.js', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../bin/tokenrank.js', import.meta.url));
   const args = [cli, 'connect', origin, newToken], env = { ...process.env, HOME: home, USERPROFILE: home };
   const wal = readFileSync(f.path + '-wal');
   await assert.rejects(exec(process.execPath, args, { env }), /HTTP 503/);

@@ -230,9 +230,9 @@ BEGIN
     updated_at=CASE WHEN NEW.updated_at>updated_at THEN NEW.updated_at ELSE updated_at END;
 END;
 
--- Stage complete per-account snapshots; existing rankings stay visible until commit.
+-- Stage complete per-device snapshots; existing rankings stay visible until commit.
 CREATE TABLE IF NOT EXISTS usage_replacements (
-  user_id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL,
   id TEXT NOT NULL,
   device_id TEXT NOT NULL,
   source_at INTEGER NOT NULL,
@@ -241,7 +241,8 @@ CREATE TABLE IF NOT EXISTS usage_replacements (
   client_version TEXT NOT NULL,
   collector_version TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('collecting','committing','complete')),
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, device_id)
 );
 CREATE TABLE IF NOT EXISTS usage_replacement_chunks (
   user_id INTEGER NOT NULL,
@@ -252,10 +253,12 @@ CREATE TABLE IF NOT EXISTS usage_replacement_chunks (
   PRIMARY KEY(user_id,replacement_id,batch_index)
 );
 CREATE TABLE IF NOT EXISTS usage_rebuild_guard (
-  user_id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  device_id TEXT NOT NULL DEFAULT '',
   client_version TEXT NOT NULL,
   collector_version TEXT NOT NULL,
-  source_at INTEGER NOT NULL
+  source_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, device_id)
 );
 
 -- Prevent in-flight requests from recreating data after account deletion.

@@ -121,13 +121,23 @@ test('old sync/core versions cannot overwrite corrected data; new daily sync rem
   assert.equal(f.rows(1)[0].tokens,11);
 });
 
-test('a second device cannot interrupt an active repair; same-device retry supersedes its abandoned snapshot',async t=>{
-  const f=fixture(t);await f.send(f.part(0,2,[day('2026-02-01')],2));
-  assert.equal((await f.send(f.part(0,1,[day('2026-02-02')],1,'b'.repeat(32),{source_at:f.now+1,device_id:'other-device'}))).status,409);
+test('two devices rebuild independently with per-device guards; same-device retry supersedes its abandoned snapshot',async t=>{
+  const f=fixture(t);
+  await f.send(f.part(0,2,[day('2026-02-01',10)],2,'a'.repeat(32),{collector_version:'1.8.2'}));
+  // Another device can start and commit its own replacement concurrently without 409 or clearing same-device chunks.
+  assert.equal((await f.send(f.part(0,1,[day('2026-02-02',50)],1,'b'.repeat(32),{source_at:f.now+1,device_id:'other-device',collector_version:'1.9.0'}))).status,200);
+  // Same device's regular report is still blocked while its own replacement is collecting.
   assert.equal((await f.send(f.body([day('2026-02-01',999)],{source_at:f.now+1}))).status,409);
-  assert.equal((await f.send(f.part(0,1,[day('2026-02-02',20)],1,'c'.repeat(32),{source_at:f.now+2}))).status,200);
+  // Same-device retry supersedes its abandoned snapshot, and is NOT blocked with 426 by other-device's 1.9.0 guard.
+  assert.equal((await f.send(f.part(0,1,[day('2026-02-02',20)],1,'c'.repeat(32),{source_at:f.now+2,collector_version:'1.8.2'}))).status,200);
+  // Abandoned batch from the superseded replacement is rejected.
   assert.equal((await f.send(f.part(1,2,[day('2026-02-03')],2))).status,409);
-  assert.deepEqual(f.rows(1).map(r=>[r.day,r.tokens]),[['2026-02-02',20]]);
+  // Both devices' data coexist cleanly.
+  assert.deepEqual(f.rows(1).map(r=>[r.device_id,r.day,r.tokens]),[['other-device','2026-02-02',50],['same-device','2026-02-02',20]]);
+  // Per-device rebuild guard: other-device rejects downgrade to 1.8.2 (426), while same-device on 1.8.2 still succeeds.
+  assert.equal((await f.send(f.body([day('2026-02-02',60)],{source_at:f.now+3,device_id:'other-device',collector_version:'1.8.2'}))).status,426);
+  assert.equal((await f.send(f.body([day('2026-02-02',25)],{source_at:f.now+3,device_id:'same-device',collector_version:'1.8.2'}))).status,200);
+  assert.deepEqual(f.rows(1).map(r=>[r.device_id,r.day,r.tokens]),[['other-device','2026-02-02',50],['same-device','2026-02-02',25]]);
 });
 
 test('an in-flight old report cannot sneak past a repair that committed after its preflight',async t=>{

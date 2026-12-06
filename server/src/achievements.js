@@ -3,9 +3,9 @@ export const ACHIEVEMENT_VERSION = 1;
 export function uploadDayStatement(env,userId,deviceId,sourceAt,now,guardSource) {
   return env.DB.prepare(`INSERT INTO achievement_upload_days(user_id,day,first_report_at)
     SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?1 AND disabled_at IS NULL)
-    AND EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1 AND device_id=?4 AND source_at=?5)
-    AND COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1),0)=?6
-    AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND status='collecting' AND expires_at>?3)
+    AND EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND device_id=?4 AND source_at>=?5 AND active=1)
+    AND COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1 AND device_id=?4),0)=?6
+    AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND device_id=?4 AND status='collecting' AND expires_at>?3)
     ON CONFLICT(user_id,day) DO NOTHING`).bind(userId,beijingDay(now),now,deviceId,sourceAt,guardSource);
 }
 const DAY = 86400000;
@@ -83,10 +83,16 @@ export async function loadAchievements(env,userId,now=Date.now()) {
     bind('SELECT day,tokens,requests,models_json,tools_json,source_at,updated_at FROM ranked_usage WHERE user_id=?1 AND day<=?2 ORDER BY day').all(),
     bind('SELECT day,first_report_at FROM achievement_upload_days WHERE user_id=?1 AND day<=?2 ORDER BY day').all(),
     env.DB.prepare('SELECT badge_id,achieved_day FROM achievement_displays WHERE user_id=?1 AND rule_version=?2').bind(userId,ACHIEVEMENT_VERSION).all(),
-    env.DB.prepare('SELECT u.disabled_at,s.device_id,s.source_at FROM users u LEFT JOIN usage_sync_state s ON s.user_id=u.id WHERE u.id=?1').bind(userId).first(),
+    env.DB.prepare(`SELECT u.disabled_at,
+      COALESCE((SELECT device_id FROM usage_device_state WHERE user_id=u.id AND active=1 ORDER BY source_at DESC, updated_at DESC, device_id DESC LIMIT 1), s.device_id) AS device_id,
+      COALESCE((SELECT MAX(source_at) FROM usage_device_state WHERE user_id=u.id AND active=1), s.source_at) AS source_at,
+      (SELECT COUNT(*) FROM usage_device_state WHERE user_id=u.id AND active=1) AS device_count,
+      (SELECT COALESCE(MAX(updated_at),0) FROM usage_device_state WHERE user_id=u.id AND active=1) AS device_updated
+      FROM users u LEFT JOIN usage_sync_state s ON s.user_id=u.id WHERE u.id=?1`).bind(userId).first(),
   ]);
   const data=buildAchievements(rows.results,uploads.results,seen.results,source,now);
-  const revision={device:source?.device_id||'',source:number(source?.source_at),count:rows.results.length,
+  const revision={device:source?.device_id||'',source:number(source?.source_at),
+    device_count:number(source?.device_count),device_updated:number(source?.device_updated),count:rows.results.length,
     updated:Math.max(0,...rows.results.map(r=>number(r.updated_at))),row_source:Math.max(0,...rows.results.map(r=>number(r.source_at))),
     tokens:rows.results.reduce((n,r)=>n+number(r.tokens),0),requests:rows.results.reduce((n,r)=>n+number(r.requests),0),
     uploads:uploads.results.length,upload_at:Math.max(0,...uploads.results.map(r=>number(r.first_report_at)))};
@@ -106,7 +112,12 @@ export async function claimAchievements(env,userId,now=Date.now(),options={}) {
   await env.DB.prepare(`INSERT INTO achievement_displays(user_id,badge_id,rule_version,shown_at,achieved_day,claim_id)
     SELECT ?1,json_extract(j.value,'$.id'),?3,?4,json_extract(j.value,'$.day'),?5 FROM json_each(?2) j
     WHERE EXISTS(SELECT 1 FROM users WHERE id=?1 AND disabled_at IS NULL)
-    AND EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1 AND device_id=?6 AND source_at=?7)
+    AND ((EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1)
+        AND (SELECT COUNT(*) FROM usage_device_state WHERE user_id=?1 AND active=1)=?17
+        AND (SELECT COALESCE(MAX(source_at),0) FROM usage_device_state WHERE user_id=?1 AND active=1)=?7
+        AND (SELECT COALESCE(MAX(updated_at),0) FROM usage_device_state WHERE user_id=?1 AND active=1)=?18)
+      OR (NOT EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1)
+        AND EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1 AND device_id=?6 AND source_at=?7)))
     AND (SELECT COUNT(*) FROM ranked_usage WHERE user_id=?1 AND day<=?10)=?9
     AND (SELECT COALESCE(MAX(updated_at),0) FROM ranked_usage WHERE user_id=?1 AND day<=?10)=?8
     AND (SELECT COALESCE(MAX(source_at),0) FROM ranked_usage WHERE user_id=?1 AND day<=?10)=?11
@@ -117,7 +128,8 @@ export async function claimAchievements(env,userId,now=Date.now(),options={}) {
     AND (?16 IS NULL OR EXISTS(SELECT 1 FROM achievement_display_leases WHERE user_id=?1 AND claim_id=?16 AND expires_at>?4))
     ON CONFLICT(user_id,badge_id,rule_version) DO NOTHING`)
     .bind(userId,JSON.stringify(pending.map(b=>({id:b.id,day:b.achieved_day}))),ACHIEVEMENT_VERSION,now,claimId,
-      r.device,r.source,r.updated,r.count,data.as_of,r.row_source,r.tokens,r.requests,r.uploads,r.upload_at,options.claimId || null).run();
+      r.device,r.source,r.updated,r.count,data.as_of,r.row_source,r.tokens,r.requests,r.uploads,r.upload_at,options.claimId || null,
+      r.device_count,r.device_updated).run();
   const claimed=await env.DB.prepare('SELECT badge_id FROM achievement_displays WHERE user_id=?1 AND claim_id=?2').bind(userId,claimId).all();
   const ids=claimed.results.map(r=>r.badge_id),badges=pending.filter(b=>ids.includes(b.id)).sort((a,b)=>b.priority-a.priority);
   return Response.json({badge:badges[0]||null,count:badges.length,claimed_ids:ids});
@@ -133,11 +145,17 @@ export async function prepareAchievementDisplay(env,userId,now=Date.now()) {
   const claimId=crypto.randomUUID().replaceAll('-','');
   await env.DB.prepare(`INSERT INTO achievement_display_leases(user_id,claim_id,badge_ids_json,created_at,expires_at)
     SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM users WHERE id=?1 AND disabled_at IS NULL)
-    AND EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1 AND device_id=?6 AND source_at=?7)
+    AND ((EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1)
+        AND (SELECT COUNT(*) FROM usage_device_state WHERE user_id=?1 AND active=1)=?8
+        AND (SELECT COALESCE(MAX(source_at),0) FROM usage_device_state WHERE user_id=?1 AND active=1)=?7
+        AND (SELECT COALESCE(MAX(updated_at),0) FROM usage_device_state WHERE user_id=?1 AND active=1)=?9)
+      OR (NOT EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1)
+        AND EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1 AND device_id=?6 AND source_at=?7)))
     ON CONFLICT(user_id) DO UPDATE SET claim_id=excluded.claim_id,badge_ids_json=excluded.badge_ids_json,
       created_at=excluded.created_at,expires_at=excluded.expires_at
     WHERE achievement_display_leases.expires_at<=?4`)
-    .bind(userId,claimId,JSON.stringify(badges.map(b=>b.id)),now,now+LEASE_MS,revision.device,revision.source).run();
+    .bind(userId,claimId,JSON.stringify(badges.map(b=>b.id)),now,now+LEASE_MS,revision.device,revision.source,
+      revision.device_count,revision.device_updated).run();
   const lease=await env.DB.prepare('SELECT claim_id,expires_at FROM achievement_display_leases WHERE user_id=?1').bind(userId).first();
   if(lease?.claim_id!==claimId)return Response.json({badge:null,count:0,busy:true,retry_at:lease?.expires_at || now+1000,catalogue:data});
   return Response.json({claim_id:claimId,expires_at:lease.expires_at,badge:badges[0],count:badges.length,catalogue:data});

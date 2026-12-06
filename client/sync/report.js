@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readConfig, writeConfig, SYNC_DIR, normalizeUrl, normalizeToken, rejectSharedDirectory } from './config.js';
+import { readConfig, writeConfig, SYNC_DIR, normalizeUrl, normalizeToken, rejectSharedDirectory, ensureDeviceIdentity } from './config.js';
 import { readCostedDays } from './costs.js';
 import { collectOortDays, mergeOortDays } from './oort.js';
 import { collectTraeDays } from './trae.js';
@@ -12,7 +12,7 @@ const CLIENT_VERSION = JSON.parse(readFileSync(new URL('../package.json', import
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const MAX_DAYS = 400;
 const MAX_BODY_BYTES = 450 * 1024;
-const fingerprint = day => createHash('sha256').update(JSON.stringify(day)).digest('hex');
+const dayFingerprint = day => createHash('sha256').update(JSON.stringify(day)).digest('hex');
 
 export function batches(days, deviceId, { sourceAt = Date.now(), full = false, metadata = {}, replaceId = null } = {}) {
   const reports = [];
@@ -34,12 +34,22 @@ export function batches(days, deviceId, { sourceAt = Date.now(), full = false, m
   return reports;
 }
 
-export async function sync({ dir = SYNC_DIR, full = false, replace = false, dryRun = false, now = Date.now(), fetcher = fetch, wait = sleep, log = () => {}, onProgress = () => {} } = {}) {
-  const config = readConfig(dir);
+export async function sync({ dir = SYNC_DIR, full = false, replace = false, dryRun = false, now = Date.now(), fetcher = fetch, wait = sleep, log = () => {}, onProgress = () => {}, fingerprint: fpOption, machineFingerprint: machineFpOption } = {}) {
+  let config = readConfig(dir);
   if (!config.token || !config.server) return { skipped: 'not-connected' };
   if (process.env.TOKENRANK_OFFLINE === '1' || process.env.TOKENMETER_OFFLINE === '1') return { skipped: 'offline' };
   const server = normalizeUrl(config.server), token = normalizeToken(config.token);
   const dbPath = rejectSharedDirectory(config.db_path, dir);
+  const resolvedMachineFp = machineFpOption ?? fpOption;
+  const identity = ensureDeviceIdentity(config, {
+    ...(resolvedMachineFp !== undefined ? { fingerprint: resolvedMachineFp } : {}),
+    log,
+  });
+  if (identity.rotated || identity.upgraded) {
+    config = identity.config;
+    if (!dryRun) writeConfig(config, dir);
+  }
+  if (identity.rotated) full = true;
   replace = replace || config.replace_pending === true;
   const metadata = { client_version: CLIENT_VERSION, collector_version: inspectUpstream(config.upstream_entry)?.version || null };
   if (!dryRun && collectorOutdated(metadata.collector_version)) {
@@ -93,22 +103,24 @@ export async function sync({ dir = SYNC_DIR, full = false, replace = false, dryR
     }
     days = mergeOortDays(days, supplemental);
     const sourceDay=days.at(-1)?.day || null;
-    const initializing = config.protocol_version !== 2 || config.initial_sync_pending;
-    const unchanged = config.protocol_version === 2 ? config.synced_days || {} : {};
+    let initializing = config.protocol_version !== 2 || !!config.initial_sync_pending || identity.rotated;
+    let unchanged = config.protocol_version === 2 ? config.synced_days || {} : {};
     const present = new Set(days.map(day => day.day));
     for (const day of Object.keys(unchanged)) if (!replace && !present.has(day)) days.push({ day, tokens: 0, input_tokens: 0, output_tokens: 0,
       cache_read: 0, cache_write: 0, requests: 0, models: [], tools: [], tool_models: [] });
     days.sort((a,b) => a.day.localeCompare(b.day));
-    const changed = full || replace ? days : days.filter(day => unchanged[day.day] !== fingerprint(day));
+    let changed = full || replace ? days : days.filter(day => unchanged[day.day] !== dayFingerprint(day));
     onProgress({stage:'upload',source_day:sourceDay});
-    const reports = batches(changed, config.device_id, { sourceAt: now, full: !!(full || replace || initializing), metadata,
+    let reports = batches(changed, config.device_id, { sourceAt: now, full: !!(full || replace || initializing), metadata,
       replaceId: replace ? crypto.randomUUID().replaceAll('-','') : null });
     if (dryRun) return { dryRun: true, reports, total_days: days.length, changed_days: changed.length };
     if (replace) writeConfig({ ...stateFileConfig(), replace_pending: true },dir);
     let accepted = 0;
+    let autoFullRetried = false;
     for (let i = 0; i < reports.length; i++) {
       const part = reports[i];
       log(`同步第 ${i + 1}/${reports.length} 批（${part.days.length} 天）`);
+      let restartFull = false;
       for (let attempt = 0; ; attempt++) {
         stateFileConfig();
         const response = await fetcher(`${server}/report`, { method: 'POST',
@@ -119,6 +131,24 @@ export async function sync({ dir = SYNC_DIR, full = false, replace = false, dryR
           await wait(Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 60) * 1000 + 100 : 20100);
           continue;
         }
+        if (response.status === 409 && !replace && !autoFullRetried) {
+          let conflict = null;
+          try { conflict = await response.json(); } catch {}
+          if (conflict?.code === 'FULL_SYNC_REQUIRED') {
+            autoFullRetried = true;
+            full = true;
+            initializing = true;
+            unchanged = {};
+            changed = days;
+            const latest = stateFileConfig();
+            writeConfig({ ...latest, initial_sync_pending: true, synced_days: {} }, dir);
+            reports = batches(changed, config.device_id, { sourceAt: now, full: true, metadata, replaceId: null });
+            accepted = 0;
+            log('服务端要求全量同步，正在自动切换为全量重传…');
+            restartFull = true;
+            break;
+          }
+        }
         if (!response.ok) throw new Error(`同步失败（HTTP ${response.status}）${response.status === 401 ? '，请重新复制接入命令' : ''}`);
         const result = await response.json();
         if (result.ok !== true || result.accepted !== part.days.length) throw new Error('服务端未确认整批数据，保留待同步状态');
@@ -127,17 +157,18 @@ export async function sync({ dir = SYNC_DIR, full = false, replace = false, dryR
         const latest = stateFileConfig();
         if (replace) {
           if (part.complete) writeConfig({ ...latest, protocol_version: 2, initial_sync_pending: false, replace_pending: false,
-            synced_days: Object.fromEntries(days.map(day => [day.day,fingerprint(day)])), last_ok_at: now, last_error: null },dir);
+            synced_days: Object.fromEntries(days.map(day => [day.day,dayFingerprint(day)])), last_ok_at: now, last_error: null },dir);
           accepted += part.days.length;
           break;
         }
         const hashes = { ...unchanged, ...(latest.protocol_version === 2 ? latest.synced_days || {} : {}) };
-        for (const day of part.days) hashes[day.day] = fingerprint(day);
+        for (const day of part.days) hashes[day.day] = dayFingerprint(day);
         writeConfig({ ...latest, protocol_version: 2, initial_sync_pending: !!(initializing && !part.complete), synced_days: hashes,
           last_ok_at: part.complete ? now : latest.last_ok_at || null, last_error: null }, dir);
         accepted += part.days.length;
         break;
       }
+      if (restartFull) { i = -1; continue; }
     }
     return { ok: true, accepted, total_days: days.length, changed_days: changed.length, ...(replace ? { replaced: true } : {}) };
   } catch (err) {

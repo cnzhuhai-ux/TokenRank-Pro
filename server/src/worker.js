@@ -256,7 +256,7 @@ async function route(request, env, url, path, ctx) {
     const user = mine ? await sessionUser(request, env) : null;
     if (mine && !user) return withCors(jsonError(401, '请先登录'));
     if (mine) {
-      const ready = await env.DB.prepare('SELECT 1 AS ready FROM usage_sync_state WHERE user_id=?1').bind(user.id).first();
+      const ready = await env.DB.prepare('SELECT 1 AS ready WHERE EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1) OR EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1)').bind(user.id).first();
       if (!ready && await env.DB.prepare('SELECT 1 AS found FROM daily_stats WHERE user_id=?1 LIMIT 1').bind(user.id).first())
         return withCors(jsonError(409, '请先在电脑更新同步程序，以查看含缓存的总用量'));
     }
@@ -1013,7 +1013,7 @@ async function leaderboard(request, env, url, context = {}) {
 async function myUsage(request, env, url, sharedRange = null, actor = null) {
   const user = actor || await sessionUser(request, env);
   if (!user) return jsonError(401, '请先登录');
-  const initialized = await env.DB.prepare('SELECT 1 AS ready FROM usage_sync_state WHERE user_id=?1').bind(user.id).first();
+  const initialized = await env.DB.prepare('SELECT 1 AS ready WHERE EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1) OR EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1)').bind(user.id).first();
   if (!initialized) {
     const legacy = await env.DB.prepare('SELECT 1 AS found FROM daily_stats WHERE user_id=?1 LIMIT 1').bind(user.id).first();
     if (legacy) return jsonError(409, '请到管理电脑接入重新运行安装命令，以同步含缓存的总用量');

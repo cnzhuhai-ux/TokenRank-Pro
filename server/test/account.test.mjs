@@ -41,7 +41,7 @@ function fixture(t) {
     db.prepare("INSERT INTO usage_shares VALUES(?,?,?,'{}',1,?,NULL)").run(String(uid).repeat(24),uid,'fingerprint',Date.now()+100000);
     db.prepare("INSERT INTO usage_replacements VALUES(?,?,?,1,1,1,'0.2.8','1.8.2','collecting',?)").run(uid,String(uid).repeat(32),'device-'+uid,Date.now()+100000);
     db.prepare("INSERT INTO usage_replacement_chunks VALUES(?,?,0,'digest','[]')").run(uid,String(uid).repeat(32));
-    db.prepare("INSERT INTO usage_rebuild_guard VALUES(?,'0.2.8','1.8.2',1)").run(uid);
+    db.prepare("INSERT INTO usage_rebuild_guard VALUES(?,?,'0.2.8','1.8.2',1)").run(uid,'device-'+uid);
   }
   for (const id of [1,2,3]) {
     db.prepare("INSERT INTO achievement_upload_days VALUES(?,'2026-10-01',1)").run(id);

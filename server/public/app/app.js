@@ -121,16 +121,28 @@
     return `<div class="sync">同步状态：${esc(label || (profile?.last_report_at ? '已有上报记录' : '暂无同步记录'))}<div>${profile?.last_report_at ? '最近上报 ' + esc(new Date(profile.last_report_at + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ')) + ' · 北京时间' : '单聊飞书机器人发送「绑定」，接入电脑后开始记录'}</div></div>`;
   }
   function devicesBlock(profile) {
-    const agents = profile?.sync_health?.agents || [];
-    if (!agents.length) return '';
-    const labels = { online: '在线', checking: '检查中', error: '同步异常', stopped: '已停止同步', unreachable: '暂时联系不上' };
+    const list = profile?.sync_health?.device_list?.length ? profile.sync_health.device_list : (profile?.sync_health?.agents || []);
+    if (!list.length) return '';
+    const labels = { online: '在线', checking: '检查中', error: '同步异常', stopped: '已停止同步', unreachable: '暂时联系不上', reported: '已上报', unknown: '状态未知' };
     const platforms = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
-    return `<div class="devices"><div class="devices-title">已接入设备 ${agents.length} 台</div>` + agents.map(agent => {
-      const state = labels[agent.state] || agent.state || '状态未知';
-      const seen = agent.last_seen_at ? '最近联系 ' + esc(new Date(agent.last_seen_at + 8 * 3600000).toISOString().slice(5, 16).replace('T', ' ')) + ' · 北京时间' : '尚无心跳';
-      const version = agent.client_version ? '版本 ' + esc(agent.client_version) : '';
+    const validTs = ts => ts != null && Number.isFinite(Number(ts)) && Number(ts) > 0;
+    const formatTs = ts => new Date(Number(ts) + 8 * 3600000).toISOString().slice(5, 16).replace('T', ' ') + ' · 北京时间';
+    return `<div class="devices"><div class="devices-title">已接入设备 ${list.length} 台</div><div class="devices-note">同一账号多台电脑用量自动按天累加</div>` + list.map(item => {
+      const stateKey = item.state || 'unknown';
+      const state = labels[stateKey] || stateKey;
+      const seen = validTs(item.last_seen_at)
+        ? '最近联系 ' + formatTs(item.last_seen_at)
+        : validTs(item.last_report_at)
+          ? '最近上报 ' + formatTs(item.last_report_at)
+          : '尚无心跳';
+      const version = item.client_version ? '版本 ' + item.client_version : '';
       const meta = [version, seen].filter(Boolean).join(' · ');
-      return `<div class="device-row"><div class="device-main"><span class="device-name">${esc(platforms[agent.platform] || agent.platform || '未知设备')}</span><span class="device-state device-${esc(agent.state)}">${esc(state)}</span></div><div class="device-meta">${esc(meta)}</div></div>`;
+      const shortId = item.short_id ? ` <span class="device-id">#${esc(item.short_id)}</span>` : '';
+      const hasUsage = Number(item.days) > 0 || Number(item.total_tokens) > 0 || Number(item.total_credits) > 0;
+      const usage = hasUsage
+        ? `今日 ${fmt(item.today_tokens || 0)} · 累计 ${fmt(item.total_tokens || 0)} tokens · ${full(item.days || 0)} 天${Number(item.total_credits) > 0 ? ` · ${full(item.total_credits)} Credits` : ''}`
+        : '';
+      return `<div class="device-row"><div class="device-main"><span class="device-name">${esc(platforms[item.platform] || item.platform || '已上报设备')}${shortId}</span><span class="device-state device-${esc(stateKey)}">${esc(state)}</span></div><div class="device-meta">${esc(meta)}</div>${usage ? `<div class="device-usage">${esc(usage)}</div>` : ''}</div>`;
     }).join('') + '</div>';
   }
   const robotNote = () => note('仅统计已上报数据；分享会生成可撤销的公开快照，请勿分享接入凭证。');
@@ -441,7 +453,7 @@
     const month = route.month || M.beijingDay().slice(0, 7);
     const data = await read('/api/my/calendar?month=' + month);
     if (!alive()) return;
-    const map = M.heatmap(route.range === 'month' ? { ...data, heatmap: null, daily: data.daily.map(d => ({ ...d, details: data.heatmap?.daily?.find(h => h.day === d.day)?.details })) } : data);
+    const map = M.heatmap(route.range === 'month' ? { ...data, heatmap: null, daily: data.daily.map(d => ({ ...d, details: data.heatmap?.daily?.find(h => h.day === d.day)?.details ?? d.details })) } : data);
     const prefKey = 'tr_calendar_display:' + (user?.id || token), pref = JSON.parse(localStorage.getItem(prefKey) || '{"device":true,"model":true,"cost":false}');
     $('#body').innerHTML = tabs([['quarter', '近13周'], ['month', '本月']], route.range, 'range') + `<div class="links">${[['device', '显示设备'], ['model', '显示模型'], ['cost', '显示费用']].map(([key, label]) => `<label><input type="checkbox" data-calendar-pref="${key}" ${pref[key] ? 'checked' : ''}>${label}</label>`).join('')}</div>` + dateNav(data.previous_month, data.next_month, 'month', month) + `<div class="caption">${esc(map.from)} — ${esc(map.to)} · 北京时间 · ${map.extended ? '近13周' : '本月'}</div><div class="heatmap-scroll"><div class="heatmap" style="--weeks:${Math.ceil(map.days.length / 7)}">${map.days.map(day => `<button class="heat-cell level-${day.level} ${day.outside ? 'outside' : ''} ${day.future ? 'future' : ''}" data-calendar-day="${esc(day.day)}" ${day.outside || day.future ? 'disabled' : ''} aria-label="${esc(day.day + ' · ' + day.statusText + (day.reported ? ' · ' + full(day.tokens) + ' tokens' : ''))}" title="${esc(day.day + ' · ' + day.statusText)}"><span>${Number(day.day.slice(-2))}</span>${day.reported ? `<span class="heat-amt">${fmt(day.tokens)}</span>` : ''}</button>`).join('')}</div></div><div class="caption">颜色深浅表示 Token 用量；空白表示未同步或范围外，已同步零用量会单独标注。</div><div id="day-detail" aria-live="polite"></div><label class="field"><input type="checkbox" id="share-amount">在公开日历分享中包含费用金额（默认不公开）</label>` + shareControls({ style: 'calendar', month, calendar_snapshot: data.snapshot });
     let chosen;
@@ -449,7 +461,10 @@
     function select(day) {
       chosen = day;
       const c = M.costView(day.details?.cost || day.cost);
-      $('#day-detail').innerHTML = `<div class="section"><span class="t">${esc(day.day)}</span><span>${esc(day.statusText)}</span></div><div class="hero"><div class="full">${day.reported ? full(day.tokens) + ' tokens' : '暂无用量记录'}</div>${pref.device ? `<div class="full">设备：${esc(day.details?.device?.label || '暂无设备信息')}（当前选定设备）</div>` : ''}${pref.model ? `<div class="full">主力模型：${esc(day.details?.top_model?.name || '暂无模型分项')}</div>` : ''}${pref.cost ? `<div class="full">${esc(c.label)} · ${esc(c.amount)}${c.available ? ' USD' : ''}</div><div class="full">${esc(c.note)} · 非实际账单</div>` : ''}</div>${day.reported && day.day < data.today ? `<div class="links">${link({ ...route, view: 'daily', day: day.day }, '查看当日日报')}</div>` : note(day.day === data.today ? '今天进行中，结束后可查看日报' : '未同步日期不按零用量或零费用统计')}`;
+      const deviceLine = day.details?.device?.basis === 'multi_device_aggregate'
+        ? `设备：${esc(day.details.device.label || '多设备汇总')}`
+        : `设备：${esc(day.details?.device?.label || '暂无设备信息')}（当前选定设备）`;
+      $('#day-detail').innerHTML = `<div class="section"><span class="t">${esc(day.day)}</span><span>${esc(day.statusText)}</span></div><div class="hero"><div class="full">${day.reported ? full(day.tokens) + ' tokens' : '暂无用量记录'}</div>${pref.device ? `<div class="full">${deviceLine}</div>` : ''}${pref.model ? `<div class="full">主力模型：${esc(day.details?.top_model?.name || '暂无模型分项')}</div>` : ''}${pref.cost ? `<div class="full">${esc(c.label)} · ${esc(c.amount)}${c.available ? ' USD' : ''}</div><div class="full">${esc(c.note)} · 非实际账单</div>` : ''}</div>${day.reported && day.day < data.today ? `<div class="links">${link({ ...route, view: 'daily', day: day.day }, '查看当日日报')}</div>` : note(day.day === data.today ? '今天进行中，结束后可查看日报' : '未同步日期不按零用量或零费用统计')}`;
     }
     $('#body').querySelectorAll('[data-calendar-day]').forEach(button => button.addEventListener('click', () => select(map.days.find(d => d.day === button.dataset.calendarDay))));
     const selected = map.days.find(d => d.day === route.day && !d.outside && !d.future) || [...map.days].reverse().find(d => d.reported) || map.days.find(d => !d.outside && !d.future);

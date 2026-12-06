@@ -15,19 +15,37 @@ async function ownRows(env, userId, from, to, groups = false, compact = false) {
     env.DB.prepare(`SELECT ${compact ? 'day,tokens,requests,updated_at,models_json,cost_json' : 'day,tokens,input_tokens,output_tokens,requests,cache_read,cache_write,models_json,tools_json,updated_at,cost_json,credits_json'}
       FROM ranked_usage WHERE user_id=?1 AND day>=?2 AND day<=?3 ORDER BY day`).bind(userId, from, to),
     env.DB.prepare(`SELECT MIN(day) AS first_day,MAX(updated_at) AS updated_at FROM ranked_usage WHERE user_id=?1`).bind(userId),
-    env.DB.prepare(`SELECT EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1) AS ready,
+    env.DB.prepare(`SELECT (EXISTS(SELECT 1 FROM usage_device_state WHERE user_id=?1 AND active=1) OR EXISTS(SELECT 1 FROM usage_sync_state WHERE user_id=?1)) AS ready,
       EXISTS(SELECT 1 FROM daily_stats WHERE user_id=?1) AS legacy,
-      (SELECT a.platform FROM usage_sync_state s JOIN sync_agents a ON a.user_id=s.user_id AND a.device_id=s.device_id WHERE s.user_id=?1) AS device_platform`).bind(userId),
+      (SELECT COUNT(*) FROM usage_device_state WHERE user_id=?1 AND active=1) AS active_device_count,
+      COALESCE(
+        (SELECT a.platform FROM usage_device_state d JOIN sync_agents a ON a.user_id=d.user_id AND a.device_id=d.device_id
+          WHERE d.user_id=?1 AND d.active=1 ORDER BY a.last_seen_at DESC, d.updated_at DESC LIMIT 1),
+        (SELECT a.platform FROM usage_sync_state s JOIN sync_agents a ON a.user_id=s.user_id AND a.device_id=s.device_id WHERE s.user_id=?1)
+      ) AS device_platform,
+      (SELECT COALESCE(json_group_array(platform), '[]') FROM (
+        SELECT a.platform AS platform, MAX(a.last_seen_at) AS seen
+        FROM usage_device_state d
+        LEFT JOIN sync_agents a ON a.user_id=d.user_id AND a.device_id=d.device_id
+        WHERE d.user_id=?1 AND d.active=1 AND a.platform IS NOT NULL
+        GROUP BY a.platform
+        ORDER BY seen DESC, a.platform
+      )) AS active_platforms_json`).bind(userId),
     ...(groups ? [env.DB.prepare(`SELECT g.id,g.name FROM rank_groups g JOIN rank_group_members m ON m.group_id=g.id
       WHERE m.user_id=?1 ORDER BY g.created_at,g.id`).bind(userId)] : []),
   ]);
   const state = result[2].results[0];
   if (!state.ready && state.legacy) return jsonError(409, '请先更新电脑同步器，以查看含缓存的总用量');
-  return { rows: result[0].results, history: result[1].results[0], groups: result[3]?.results || [],device_platform:state.device_platform||null };
+  let activePlatforms = [];
+  try { const parsed = JSON.parse(state.active_platforms_json || '[]'); if (Array.isArray(parsed)) activePlatforms = parsed; } catch {}
+  return { rows: result[0].results, history: result[1].results[0], groups: result[3]?.results || [],
+    device_platform: state.device_platform || null,
+    active_device_count: Number(state.active_device_count) || 0,
+    active_platforms: activePlatforms };
 }
 
 /** Only display-safe metadata. Device keys, host names and file paths never leave this report. */
-export function calendarDetails(rows,platform){
+export function calendarDetails(rows,platform,deviceMeta=null){
   const models=new Map();
   for(const row of rows){let pairs;try{pairs=JSON.parse(row.models_json||'[]');}catch{continue;}if(!Array.isArray(pairs))continue;
     for(const pair of pairs){if(!Array.isArray(pair)||typeof pair[0]!=='string'||!pair[0].trim()||!Number.isSafeInteger(pair[1])||pair[1]<=0||/^(其他|未分类|unknown|other|unclassified|其他\s*\/\s*未分类)$/i.test(pair[0].trim()))continue;
@@ -35,7 +53,20 @@ export function calendarDetails(rows,platform){
   }
   const top=[...models].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0];
   const cost=buildCosts(rows),labels={darwin:'macOS',win32:'Windows',linux:'Linux'};
-  return {device:labels[platform]?{platform,label:labels[platform],basis:'current_selected_device'}:null,
+  const activeCount=Number(deviceMeta?.count)||0;
+  let device;
+  if(activeCount>1){
+    const seenLabels=[];
+    for(const p of deviceMeta?.platforms||[]){
+      const lbl=labels[p];
+      if(lbl&&!seenLabels.includes(lbl))seenLabels.push(lbl);
+    }
+    const multiLabel=seenLabels.length?`${seenLabels.join(' + ')}（${activeCount} 台设备）`:`多台设备（${activeCount} 台）`;
+    device={platform:platform||null,label:multiLabel,count:activeCount,basis:'multi_device_aggregate'};
+  }else{
+    device=labels[platform]?{platform,label:labels[platform],basis:'current_selected_device'}:null;
+  }
+  return {device,
     top_model:top?{name:top[0],tokens:top[1],basis:'reported_model_tokens'}:null,
     cost:{basis:cost.basis,currency:cost.currency,status:cost.status,usd_micros:cost.usd_micros,
       missing_days:cost.missing_days,unpriced_count:cost.unpriced_models.length}};
@@ -66,11 +97,12 @@ export async function calendarReport(env, userId, month, now = Date.now()) {
   const summary = rows => ({tokens: rows.length ? rows.reduce((sum,row)=>sum+row.tokens,0) : null,
     reported_days: rows.length, active_days: rows.filter(row=>row.tokens>0||row.requests>0).length});
   const monthRows = source.rows.filter(row=>row.day>=range.from);
-  const heatmap = {from:heatmapFrom,to:range.to,end:heatmapEnd,summary:summary(source.rows),details:calendarDetails(source.rows,source.device_platform),
+  const deviceMeta = { count: source.active_device_count, platforms: source.active_platforms };
+  const heatmap = {from:heatmapFrom,to:range.to,end:heatmapEnd,summary:summary(source.rows),details:calendarDetails(source.rows,source.device_platform,deviceMeta),
     daily:Array.from({length:91},(_,i)=>{
       const day=addDays(heatmapFrom,i),row=map.get(day),outside=day>range.to;
       return {day,outside,future:day>range.today,reported:!outside&&!!row,tokens:!outside&&row ? row.tokens:null,requests:!outside&&row ? row.requests:null,
-        details:!outside&&row?calendarDetails([row],source.device_platform):null};
+        details:!outside&&row?calendarDetails([row],source.device_platform,deviceMeta):null};
     })};
   const snapshot = await digest([range.month,range.today,daily,heatmap,source.history.updated_at]);
   return Response.json({ snapshot, month: range.month, today: range.today, timezone: 'Asia/Shanghai', token_basis: 'upstream_total',

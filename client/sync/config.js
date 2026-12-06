@@ -1,9 +1,102 @@
-import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { arch as osArch, homedir, hostname as osHostname, platform as osPlatform } from 'node:os';
 import { join, resolve, dirname, basename, relative, isAbsolute } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, lstatSync, realpathSync } from 'node:fs';
 
 export const SYNC_DIR = join(homedir(), '.tokenrank');
 export const DEFAULT_DB = join(homedir(), '.tokenmeter', 'tokenmeter.db');
+
+let cachedOsMachineId;
+function readOsMachineId(plat) {
+  try {
+    if (plat === 'linux') {
+      for (const file of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
+        if (existsSync(file)) {
+          const id = readFileSync(file, 'utf8').trim();
+          if (id) return id;
+        }
+      }
+      return '';
+    }
+    if (plat === 'win32') {
+      const out = execFileSync('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], {
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const match = /MachineGuid\s+REG_\w+\s+([^\r\n]+)/i.exec(out);
+      return match ? match[1].trim() : '';
+    }
+    if (plat === 'darwin') {
+      const out = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(out);
+      return match ? match[1].trim() : '';
+    }
+  } catch {}
+  return '';
+}
+
+/** One-way SHA-256 local machine fingerprint. Stored ONLY locally; never uploaded. */
+export function machineFingerprint({
+  hostname = osHostname(),
+  platform = osPlatform(),
+  arch = osArch(),
+  home = homedir(),
+  machineId,
+} = {}) {
+  const resolvedMachineId = machineId !== undefined
+    ? String(machineId)
+    : (platform === process.platform
+        ? (cachedOsMachineId ??= readOsMachineId(platform))
+        : readOsMachineId(platform));
+  const material = JSON.stringify([
+    'tokenrank-machine-v1',
+    String(platform || ''),
+    String(arch || ''),
+    String(hostname || ''),
+    String(home || ''),
+    resolvedMachineId,
+  ]);
+  return createHash('sha256').update(material).digest('hex');
+}
+
+export function ensureDeviceIdentity(config, { fingerprint = machineFingerprint(), forceNew = false, log = () => {} } = {}) {
+  const base = config && typeof config === 'object' ? config : {};
+  const hasDeviceId = typeof base.device_id === 'string' && base.device_id.trim().length > 0;
+  const machineChanged = Boolean(base.machine_fingerprint && base.machine_fingerprint !== fingerprint);
+
+  if (forceNew === true || !hasDeviceId || machineChanged) {
+    const reason = forceNew === true ? 'forced' : !hasDeviceId ? 'missing' : 'machine-changed';
+    const next = {
+      ...base,
+      device_id: crypto.randomUUID(),
+      machine_fingerprint: fingerprint,
+      synced_days: {},
+      initial_sync_pending: true,
+      replace_pending: false,
+    };
+    const shortId = next.device_id.slice(0, 8);
+    if (reason === 'machine-changed') {
+      log(`检测到配置来自另一台电脑，已为本机分配新设备标识 ${shortId}，将独立上报并避免覆盖原设备数据。`);
+    } else if (reason === 'forced') {
+      log(`已为本机生成新设备标识 ${shortId}，将按独立设备上报。`);
+    }
+    return { config: next, rotated: true, reason };
+  }
+
+  if (!base.machine_fingerprint) {
+    const next = { ...base, machine_fingerprint: fingerprint };
+    return { config: next, rotated: false, upgraded: true };
+  }
+
+  return { config: base, rotated: false };
+}
 export function normalizeUrl(raw) {
   const url = new URL(String(raw || ''));
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);

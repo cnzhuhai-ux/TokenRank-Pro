@@ -181,11 +181,19 @@ async function runChannelReminders(env,{now,send}) {
       AND ${env.__feishuReminder ? "u.openid LIKE 'feishu:%'" : "u.openid NOT LIKE 'feishu:%'"})`).bind(now,now-10*60000).run();
   const {results}=await env.DB.prepare(`SELECT j.*,u.openid,c.token AS connect_token,a.platform,a.error_code AS agent_error,r.error_since FROM reminder_jobs j
     JOIN users u ON u.id=j.user_id AND u.disabled_at IS NULL JOIN connect_tokens c ON c.user_id=j.user_id AND c.last_report_at IS NOT NULL
-    LEFT JOIN usage_sync_state s ON s.user_id=j.user_id LEFT JOIN sync_agents a ON a.user_id=j.user_id AND a.device_id=s.device_id
+    LEFT JOIN sync_agents a ON j.kind='sync_error' AND a.user_id=j.user_id AND a.device_id=(
+      SELECT sa.device_id FROM sync_agents sa
+      JOIN reminder_failure_runs rr ON rr.user_id=sa.user_id AND rr.device_id=sa.device_id
+      WHERE sa.user_id=j.user_id
+        AND (EXISTS(SELECT 1 FROM usage_device_state d WHERE d.user_id=j.user_id AND d.device_id=sa.device_id AND d.active=1)
+          OR EXISTS(SELECT 1 FROM usage_sync_state s WHERE s.user_id=j.user_id AND s.device_id=sa.device_id))
+        AND sa.state='error' AND sa.last_seen_at>=?2 AND rr.event_at=sa.event_at
+        AND rr.error_since IS NOT NULL AND MAX(rr.error_since,j.created_at)<=?2
+      ORDER BY rr.error_since ASC, sa.device_id ASC LIMIT 1
+    )
     LEFT JOIN reminder_failure_runs r ON r.user_id=a.user_id AND r.device_id=a.device_id
     WHERE ${env.__feishuReminder ? "u.openid LIKE 'feishu:%'" : "u.openid NOT LIKE 'feishu:%'"} AND j.state='pending' AND ((j.kind='daily' AND j.scheduled_at<=?1) OR
-      (j.kind='sync_error' AND a.state='error' AND a.last_seen_at>=?2 AND r.event_at=a.event_at
-       AND r.error_since IS NOT NULL AND MAX(r.error_since,j.created_at)<=?2 AND (j.last_sent_at IS NULL OR j.last_sent_at<=?3)))
+      (j.kind='sync_error' AND a.device_id IS NOT NULL AND (j.last_sent_at IS NULL OR j.last_sent_at<=?3)))
     ORDER BY j.created_at,j.user_id LIMIT 50`).bind(now,now-STALE,now-86400000).all();
   let processed=0;
   for (const job of results) {

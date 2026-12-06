@@ -122,7 +122,7 @@ function appHarness({ responses = {}, fetcher } = {}) {
   class Form { constructor(form) { this.values = Object.entries(form?.values || {}); } set(k, v) { this.values.push([k,v]); } [Symbol.iterator]() { return this.values[Symbol.iterator](); } }
   const ctx = { window: { TokenRankModel: M, TokenRankShare: { configure() {} } }, document, localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) }, sessionStorage: {}, location: { origin: 'http://local', hash: '#/settings' }, history: {}, URL, URLSearchParams, Date, Map, Set, FormData: Form, console, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), matchMedia: () => ({ matches: false }), addEventListener() {}, crypto: { getRandomValues: a => a.fill(7) }, fetch: async (path, options) => { calls.push({path, ...options}); if (fetcher) return fetcher(path, options); return { ok: true, json: async () => responses[path] || {} }; } };
   let app = readFileSync(new URL('../public/app/app.js', import.meta.url), 'utf8');
-  app = app.replace("  login().catch(error => loginMask('登录失败', error.message));", `  window.testApp = { request, read, cache, mutate, settings, email, subscriptions, reminders, playBadge, releaseDisplay, hero, analysisBlock, square, me, squareTabs, squareSelection, activeTab, tabDestination, periodItems, detailContext, filterDialog, current: () => current, setToken: v => {token=v;}, setLease: v => {displayLease=v;}, setAlive: fn => {current=fn;}, setRoute: r => {route=r;} }; current=()=>true; route={name:'me',period:'week',dimension:'tools'};`);
+  app = app.replace("  login().catch(error => loginMask('登录失败', error.message));", `  window.testApp = { request, read, cache, mutate, settings, email, subscriptions, reminders, playBadge, releaseDisplay, hero, analysisBlock, devicesBlock, calendar, square, me, squareTabs, squareSelection, activeTab, tabDestination, periodItems, detailContext, filterDialog, current: () => current, setToken: v => {token=v;}, setLease: v => {displayLease=v;}, setAlive: fn => {current=fn;}, setRoute: r => {route=r;} }; current=()=>true; route={name:'me',period:'week',dimension:'tools'};`);
   vm.runInNewContext(app, ctx);
   return { app: ctx.window.testApp, calls, nodes, node, ctx, storage, Form };
 }
@@ -325,4 +325,155 @@ test('web integration wires sharing, two-phase achievements and Windows installa
   assert.match(app, /consumeOAuthState/); assert.match(app, /crypto/);
   assert.match(app, /\/api\/my\/overview/); assert.match(app, /\/api\/my\/groups-overview/);
   assert.match(app, /\/api\/my\/analysis\?period=/); assert.match(app, /&bundle=1/);
+});
+
+test('devicesBlock renders multiple Windows devices with short_id, usage, credits, reported state and multi-device note', () => {
+  const h = appHarness();
+  const seenTs = Date.parse('2026-11-15T02:30:00Z'); // 10:30 Beijing
+  const reportTs = Date.parse('2026-11-15T04:15:00Z'); // 12:15 Beijing
+  const html = h.app.devicesBlock({
+    sync_health: {
+      device_list: [
+        {
+          device_id: 'aaaa1111-0000-4000-8000-000000000001',
+          short_id: 'aaaa1111',
+          platform: 'win32',
+          state: 'online',
+          client_version: '0.2.36',
+          last_seen_at: seenTs,
+          last_report_at: reportTs,
+          active: true,
+          days: 12,
+          today_tokens: 25000,
+          total_tokens: 1500000,
+          today_credits: 0,
+          total_credits: 0,
+        },
+        {
+          device_id: 'bbbb2222-0000-4000-8000-000000000002',
+          short_id: 'bbbb2222',
+          platform: 'win32',
+          state: 'reported',
+          client_version: null,
+          last_seen_at: null,
+          last_report_at: reportTs,
+          active: true,
+          days: 5,
+          today_tokens: 800,
+          total_tokens: 42000,
+          today_credits: 1.5,
+          total_credits: 12.5,
+        },
+        {
+          device_id: 'cccc3333-0000-4000-8000-000000000003',
+          short_id: 'cccc3333',
+          platform: null,
+          state: 'unknown',
+          client_version: null,
+          last_seen_at: null,
+          last_report_at: null,
+          active: false,
+          days: 0,
+          today_tokens: 0,
+          total_tokens: 0,
+          today_credits: 0,
+          total_credits: 0,
+        },
+      ],
+      agents: [],
+    },
+  });
+  assert.match(html, /已接入设备 3 台/);
+  assert.match(html, /<div class="devices-note">同一账号多台电脑用量自动按天累加<\/div>/);
+  assert.match(html, /Windows <span class="device-id">#aaaa1111<\/span>/);
+  assert.match(html, /Windows <span class="device-id">#bbbb2222<\/span>/);
+  assert.match(html, /已上报设备 <span class="device-id">#cccc3333<\/span>/);
+  assert.match(html, /device-state device-online">在线<\/span>/);
+  assert.match(html, /device-state device-reported">已上报<\/span>/);
+  assert.match(html, /版本 0\.2\.36 · 最近联系 11-15 10:30 · 北京时间/);
+  assert.match(html, /最近上报 11-15 12:15 · 北京时间/);
+  assert.match(html, /尚无心跳/);
+  assert.match(html, /<div class="device-usage">今日 2\.5 万 · 累计 150 万 tokens · 12 天<\/div>/);
+  assert.match(html, /<div class="device-usage">今日 800 · 累计 4\.2 万 tokens · 5 天 · 12\.5 Credits<\/div>/);
+  assert.equal([...html.matchAll(/class="device-usage"/g)].length, 2);
+});
+
+test('devicesBlock falls back to sync_health.agents when device_list is absent or empty', () => {
+  const h = appHarness();
+  const seenTs = Date.parse('2026-11-15T01:00:00Z');
+  const html = h.app.devicesBlock({
+    sync_health: {
+      agents: [
+        { platform: 'darwin', state: 'online', client_version: '0.2.35', last_seen_at: seenTs },
+      ],
+    },
+  });
+  assert.match(html, /已接入设备 1 台/);
+  assert.match(html, /同一账号多台电脑用量自动按天累加/);
+  assert.match(html, /<span class="device-name">macOS<\/span>/);
+  assert.doesNotMatch(html, /class="device-id"/);
+  assert.doesNotMatch(html, /class="device-usage"/);
+  assert.match(html, /版本 0\.2\.35 · 最近联系 11-15 09:00 · 北京时间/);
+  assert.equal(h.app.devicesBlock({ sync_health: { device_list: [], agents: [] } }), '');
+});
+
+test('calendar day detail omits current_selected_device suffix for multi_device_aggregate and keeps it for single device', async () => {
+  const heatmapDaily = [
+    {
+      day: '2026-11-13',
+      outside: false,
+      future: false,
+      reported: true,
+      tokens: 2000,
+      details: { device: null, top_model: null },
+    },
+    {
+      day: '2026-11-14',
+      outside: false,
+      future: false,
+      reported: true,
+      tokens: 5000,
+      details: {
+        device: { platform: 'win32', label: 'Windows', basis: 'current_selected_device' },
+        top_model: { name: 'gpt-5' },
+      },
+    },
+    {
+      day: '2026-11-15',
+      outside: false,
+      future: false,
+      reported: true,
+      tokens: 18000,
+      details: {
+        device: { platform: null, label: 'Windows + macOS（2 台设备）', count: 2, basis: 'multi_device_aggregate' },
+        top_model: { name: 'claude-4' },
+      },
+    },
+  ];
+  const calendarPayload = {
+    month: '2026-11',
+    today: '2026-11-20',
+    previous_month: '2026-10',
+    next_month: null,
+    snapshot: 'snap-1',
+    daily: heatmapDaily.map(({ day, reported, tokens }) => ({ day, reported, future: false, tokens })),
+    heatmap: { from: '2026-11-01', to: '2026-11-20', end: '2026-11-22', daily: heatmapDaily },
+  };
+  const h = appHarness({ responses: { '/api/my/calendar?month=2026-11': calendarPayload } });
+
+  h.app.setRoute(M.parseRoute('#/me?view=cal&month=2026-11&day=2026-11-15'));
+  await h.app.calendar(() => true);
+  const multiHtml = h.node('#day-detail').innerHTML;
+  assert.match(multiHtml, /设备：Windows \+ macOS（2 台设备）/);
+  assert.doesNotMatch(multiHtml, /（当前选定设备）/);
+
+  h.app.setRoute(M.parseRoute('#/me?view=cal&month=2026-11&day=2026-11-14&range=month'));
+  await h.app.calendar(() => true);
+  const singleHtml = h.node('#day-detail').innerHTML;
+  assert.match(singleHtml, /设备：Windows（当前选定设备）/);
+
+  h.app.setRoute(M.parseRoute('#/me?view=cal&month=2026-11&day=2026-11-13&range=month'));
+  await h.app.calendar(() => true);
+  const emptyDeviceHtml = h.node('#day-detail').innerHTML;
+  assert.match(emptyDeviceHtml, /设备：暂无设备信息（当前选定设备）/);
 });

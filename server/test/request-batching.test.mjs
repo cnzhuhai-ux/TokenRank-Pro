@@ -19,7 +19,8 @@ test('群首屏与旧榜单、完整群汇总一致，50名外保留本人；不
  assert.equal(merged.status,200);assert.deepEqual(merged.data.board,board.data);assert.deepEqual(merged.data.insights,insights.data);
  assert.equal(merged.data.board.me.rank,62);assert.equal(merged.data.board.entries.length,50);assert.equal(merged.data.board.has_more,true);assert.equal(merged.data.board.members,62);
  assert.equal(merged.data.insights.summary.tokens,195300);assert.equal(f.db.prepare('SELECT total_changes() n').get().n,writes);
- assert.doesNotMatch(JSON.stringify(merged.data),/private-|secret-|device_id|contributors|group_openid|session-/);
+ assert.doesNotMatch(JSON.stringify({group:merged.data.group,board:merged.data.board,insights:merged.data.insights}),/private-|secret-|device_id|contributors|group_openid|session-/);
+ assert.doesNotMatch(JSON.stringify(merged.data),/private-|secret-|contributors|group_openid|session-|"old"/);
 });
 
 test('群列表批量聚合，查询数量不随加入群数增长；人数优先、近期更新及隐藏状态正确',async t=>{

@@ -223,15 +223,19 @@ button:disabled { cursor: default; opacity: .5; }
 .sync, .cost { margin: 12px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; line-height: 1.7; }
 .sync > div, .cost > div { color: var(--text2); font-size: 12px; }
 .devices { margin: 12px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.devices-title { color: var(--text2); font-size: 12px; margin-bottom: 4px; }
+.devices-title { color: var(--text2); font-size: 12px; margin-bottom: 2px; }
+.devices-note { color: var(--text2); font-size: 12px; line-height: 1.5; margin-bottom: 6px; }
 .device-row { padding: 9px 0; border-bottom: 1px solid var(--line); }
 .device-row:last-child { border-bottom: 0; padding-bottom: 2px; }
 .device-main { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; }
-.device-name { font-weight: 500; }
-.device-state { font-size: 12px; color: var(--text2); }
+.device-name { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-weight: 500; }
+.device-id { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--bg2); color: var(--text2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 400; line-height: 1.5; }
+.device-state { flex: none; font-size: 12px; color: var(--text2); }
 .device-state.device-online { color: var(--green); }
+.device-state.device-reported { color: var(--chart-3); }
 .device-state.device-error, .device-state.device-unreachable { color: #fa5151; }
 .device-meta { margin-top: 2px; color: var(--text2); font-size: 12px; }
+.device-usage { margin-top: 3px; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .cost strong { font-weight: 500; }
 .footnote { padding-left: 16px; padding-right: 16px; line-height: 1.7; }
 .nav-title { text-align: center; min-width: 0; }

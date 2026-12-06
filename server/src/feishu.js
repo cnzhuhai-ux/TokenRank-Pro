@@ -329,6 +329,7 @@ export function connectCard(origin, token, os = null) {
     markdown('运行一次即可，之后每 5 分钟自动上报一次按天汇总的数字；Trae 扩展的快照每 15 分钟随同步器上报。'),
     divider(),
     markdown(`**接入码**（重置即作废旧码，请勿转发）：\n\`${token}\``),
+    markdown(`<font color='grey'>多台电脑可直接复用同一接入码运行安装命令，服务端会自动按天合并各设备用量。</font>`),
     divider(),
     markdown('接入后在群里发「**加入**」上榜，发「**榜单**」看排行。'),
     divider(),
@@ -638,7 +639,7 @@ export function createFeishuService({ fetcher = (...args) => fetch(...args), now
     const todayRow = await env.DB.prepare(`SELECT SUM(tokens) AS t, SUM(requests) AS r,
       SUM(COALESCE(json_extract(credits_json,'$.total'),0)) AS c FROM ranked_usage WHERE user_id = ?1 AND day = ?2`)
       .bind(userId, today).first();
-    const [weekRow, lifeRow, detailRows, standingRow, creditsStandingRow] = await Promise.all([
+    const [weekRow, lifeRow, detailRows, standingRow, creditsStandingRow, devicesRow] = await Promise.all([
       env.DB.prepare(`SELECT SUM(tokens) AS t, SUM(COALESCE(json_extract(credits_json,'$.total'),0)) AS c
         FROM ranked_usage WHERE user_id = ?1 AND day >= ?2 AND day <= ?3`)
         .bind(userId, weekFrom, today).first(),
@@ -652,6 +653,7 @@ export function createFeishuService({ fetcher = (...args) => fetch(...args), now
       (todayRow?.c || 0) > 0 ? env.DB.prepare(`SELECT COUNT(*) AS c FROM (
         SELECT user_id, SUM(COALESCE(json_extract(credits_json,'$.total'),0)) AS total FROM public_usage WHERE day = ?2 GROUP BY user_id
         HAVING total > ?1)`).bind(todayRow?.c || 0, today).first() : Promise.resolve(null),
+      env.DB.prepare('SELECT COUNT(*) AS n FROM usage_device_state WHERE user_id = ?1 AND active = 1').bind(userId).first(),
     ]);
     const tally = (rows, pick) => {
       const map = new Map();
@@ -674,6 +676,7 @@ export function createFeishuService({ fetcher = (...args) => fetch(...args), now
       topTool: tally(detailRows.results, (r) => JSON.parse(r.tools_json || '[]')),
       globalRankToday: (todayRow?.t || 0) > 0 ? (standingRow?.c || 0) + 1 : null,
       creditsRankToday: creditsStandingRow ? (creditsStandingRow.c || 0) + 1 : null,
+      devices: devicesRow?.n || 0,
     };
   }
 
@@ -718,6 +721,7 @@ export function createFeishuService({ fetcher = (...args) => fetch(...args), now
       elements.push(markdown(`**本周偏好**　${[s.topTool, s.topModel].filter(Boolean).map(mdEscape).join(' / ')}`));
     }
     if (s.globalRankToday) elements.push(markdown(`**今日广场排名**　第 ${s.globalRankToday} 名`));
+    if (s.devices > 1) elements.push(markdown(`<font color='grey'>已合并 ${s.devices} 台电脑用量</font>`));
     if (s.lastReportAt && nowMs > s.lastReportAt) {
       elements.push(noteEl(`最近上报 ${Math.max(1, Math.round((nowMs - s.lastReportAt) / 60000))} 分钟前`));
     } else {

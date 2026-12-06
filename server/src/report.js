@@ -49,10 +49,10 @@ export function validateTotalReport(body, now = Date.now()) {
 export async function storeTotalReport(env, conn, body, now = Date.now()) {
   try { validateTotalReport(body, now); } catch (err) { return jsonError(body?.v === 1 ? 426 : 400, err.message); }
   if (body.replace) return storeReplacement(env, conn, body, now);
-  const guard = await env.DB.prepare('SELECT * FROM usage_rebuild_guard WHERE user_id=?1').bind(conn.user_id).first();
+  const guard = await env.DB.prepare('SELECT * FROM usage_rebuild_guard WHERE user_id=?1 AND device_id=?2').bind(conn.user_id, body.device_id).first();
   if (guard && (!versionAtLeast(body.client_version,guard.client_version) || !versionAtLeast(body.collector_version,guard.collector_version)))
     return jsonError(426, '此账号已重建，请升级本机统计内核和同步脚本后再上传');
-  const pending = await env.DB.prepare("SELECT 1 AS active FROM usage_replacements WHERE user_id=?1 AND status='collecting' AND expires_at>?2").bind(conn.user_id,now).first();
+  const pending = await env.DB.prepare("SELECT 1 AS active FROM usage_replacements WHERE user_id=?1 AND device_id=?2 AND status='collecting' AND expires_at>?3").bind(conn.user_id, body.device_id, now).first();
   if (pending) return jsonError(409, '此账号正在完整重建，请等待完成');
   // 每台电脑各自排序：同一接入码下的其他设备互不阻塞。
   const device = await env.DB.prepare('SELECT source_at, active FROM usage_device_state WHERE user_id=?1 AND device_id=?2')
@@ -67,8 +67,8 @@ export async function storeTotalReport(env, conn, body, now = Date.now()) {
   const stmts = body.days.map(d => env.DB.prepare(`INSERT INTO daily_totals
     (user_id,device_id,day,tokens,input_tokens,output_tokens,cache_read,cache_write,requests,models_json,tools_json,source_at,updated_at,cost_json,tool_models_json,credits_json)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?15,?16,?17
-    WHERE COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1),0)=?14
-      AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND status='collecting' AND expires_at>?13)
+    WHERE COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1 AND device_id=?2),0)=?14
+      AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND device_id=?2 AND status='collecting' AND expires_at>?13)
     ON CONFLICT(user_id,device_id,day) DO UPDATE SET tokens=excluded.tokens,input_tokens=excluded.input_tokens,
     output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,cache_write=excluded.cache_write,requests=excluded.requests,
     models_json=excluded.models_json,tools_json=excluded.tools_json,source_at=excluded.source_at,updated_at=excluded.updated_at,cost_json=excluded.cost_json,tool_models_json=excluded.tool_models_json,credits_json=excluded.credits_json
@@ -79,22 +79,22 @@ export async function storeTotalReport(env, conn, body, now = Date.now()) {
       d.credits === undefined ? null : JSON.stringify(d.credits)));
   stmts.push(env.DB.prepare(`INSERT INTO usage_device_state (user_id,device_id,source_at,active,last_report_at,updated_at)
     SELECT ?1,?2,?3,?4,?5,?5
-    WHERE COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1),0)=?6
-      AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND status='collecting' AND expires_at>?5)
+    WHERE COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1 AND device_id=?2),0)=?6
+      AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND device_id=?2 AND status='collecting' AND expires_at>?5)
     ON CONFLICT(user_id,device_id) DO UPDATE SET
       source_at=CASE WHEN excluded.source_at>usage_device_state.source_at THEN excluded.source_at ELSE usage_device_state.source_at END,
       active=CASE WHEN excluded.active=1 THEN 1 ELSE usage_device_state.active END,
       last_report_at=excluded.last_report_at,updated_at=excluded.updated_at`)
     .bind(conn.user_id,body.device_id,body.source_at,body.complete ? 1 : 0,now,guard?.source_at || 0));
   if (body.complete) stmts.push(env.DB.prepare(`INSERT INTO usage_sync_state (user_id,device_id,source_at,updated_at)
-    SELECT ?1,?2,?3,?4 WHERE COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1),0)=?5
-      AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND status='collecting' AND expires_at>?4)
+    SELECT ?1,?2,?3,?4 WHERE COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?1 AND device_id=?2),0)=?5
+      AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?1 AND device_id=?2 AND status='collecting' AND expires_at>?4)
     ON CONFLICT(user_id) DO UPDATE SET device_id=excluded.device_id,source_at=excluded.source_at,updated_at=excluded.updated_at
     WHERE excluded.source_at >= usage_sync_state.source_at`).bind(conn.user_id,body.device_id,body.source_at,now,guard?.source_at || 0));
   if (body.complete) stmts.push(uploadDayStatement(env,conn.user_id,body.device_id,body.source_at,now,guard?.source_at || 0));
   stmts.push(env.DB.prepare(`UPDATE connect_tokens SET last_report_at=?1,device_id=?2 WHERE token=?3
-    AND COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?4),0)=?5
-    AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?4 AND status='collecting' AND expires_at>?1)`)
+    AND COALESCE((SELECT source_at FROM usage_rebuild_guard WHERE user_id=?4 AND device_id=?2),0)=?5
+    AND NOT EXISTS(SELECT 1 FROM usage_replacements WHERE user_id=?4 AND device_id=?2 AND status='collecting' AND expires_at>?1)`)
     .bind(now,body.device_id,conn.token,conn.user_id,guard?.source_at || 0));
   const result = await env.DB.batch(stmts);
   if (!result.at(-1)?.meta?.changes) return jsonError(409,'重建状态已变化，请等待重建完成后重新同步');

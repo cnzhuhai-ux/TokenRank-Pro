@@ -1,4 +1,4 @@
-import { bearerToken, jsonError } from './lib.js';
+import { bearerToken, beijingDay, jsonError } from './lib.js';
 import { trackReminderFailure } from './reminders.js';
 import client from '../../client/package.json' with { type: 'json' };
 
@@ -86,13 +86,83 @@ export function presentAgent(row, now = Date.now()) {
     last_seen_at:row.last_seen_at, last_check_at:row.checked_at, check_started_at:row.check_started_at, source_day:row.source_day };
 }
 
+const round6 = n => Math.round((Number(n) || 0) * 1e6) / 1e6;
+
 export async function syncHealth(env, userId, now = Date.now()) {
   // 多台电脑共用一个接入码：主状态取最近联系的一台，devices 是已进入榜单的设备数。
-  const [{ results }, counted] = await Promise.all([
+  const today = beijingDay(now);
+  const [{ results: agentRows }, { results: deviceRows }] = await Promise.all([
     env.DB.prepare('SELECT * FROM sync_agents WHERE user_id=?1 ORDER BY last_seen_at DESC LIMIT 20').bind(userId).all(),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM usage_device_state WHERE user_id=?1 AND active=1').bind(userId).first(),
+    env.DB.prepare(`SELECT s.device_id, s.active, s.last_report_at, s.source_at, s.updated_at,
+        COALESCE(t.days, 0) AS days,
+        COALESCE(t.today_tokens, 0) AS today_tokens,
+        COALESCE(t.total_tokens, 0) AS total_tokens,
+        COALESCE(t.today_credits, 0) AS today_credits,
+        COALESCE(t.total_credits, 0) AS total_credits
+      FROM (
+        SELECT device_id, active, last_report_at, source_at, updated_at FROM usage_device_state WHERE user_id=?1
+        UNION ALL
+        SELECT a.device_id, 0 AS active, NULL AS last_report_at, 0 AS source_at, 0 AS updated_at
+        FROM sync_agents a
+        WHERE a.user_id=?1 AND NOT EXISTS (SELECT 1 FROM usage_device_state d WHERE d.user_id=?1 AND d.device_id=a.device_id)
+      ) s
+      LEFT JOIN (
+        SELECT device_id,
+          COUNT(*) AS days,
+          SUM(tokens) AS total_tokens,
+          SUM(CASE WHEN day=?2 THEN tokens ELSE 0 END) AS today_tokens,
+          SUM(CASE WHEN json_valid(credits_json) THEN COALESCE(json_extract(credits_json, '$.total'), 0) ELSE 0 END) AS total_credits,
+          SUM(CASE WHEN day=?2 AND json_valid(credits_json) THEN COALESCE(json_extract(credits_json, '$.total'), 0) ELSE 0 END) AS today_credits
+        FROM daily_totals
+        WHERE user_id=?1
+        GROUP BY device_id
+      ) t ON t.device_id = s.device_id
+      ORDER BY COALESCE(s.last_report_at, s.updated_at) DESC`).bind(userId, today).all(),
   ]);
-  const agents = results.map(row=>presentAgent(row,now));
+  const statsMap = new Map(deviceRows.map(row => [row.device_id, row]));
+  const devices = deviceRows.filter(row => row.active === 1).length;
+  const statsFor = (deviceId) => {
+    const st = statsMap.get(deviceId);
+    return {
+      short_id: String(deviceId || '').slice(0, 8),
+      active: !!(st && st.active === 1),
+      last_report_at: st?.last_report_at ?? null,
+      days: Number(st?.days) || 0,
+      today_tokens: Number(st?.today_tokens) || 0,
+      total_tokens: Number(st?.total_tokens) || 0,
+      today_credits: round6(st?.today_credits),
+      total_credits: round6(st?.total_credits),
+    };
+  };
+  const agents = agentRows.map(row => ({ ...presentAgent(row, now), ...statsFor(row.device_id) }));
   const primary = agents[0];
-  return { ...(primary || { state:'unknown' }), supported:!!primary, devices: counted?.n || 0, agents };
+  const seen = new Set(agents.map(a => a.device_id));
+  const reportedOnly = deviceRows
+    .filter(row => row.active === 1 && !seen.has(row.device_id))
+    .map(row => ({
+      device_id: row.device_id,
+      short_id: String(row.device_id || '').slice(0, 8),
+      platform: null,
+      state: 'reported',
+      result: 'reported',
+      client_version: null,
+      collector_version: null,
+      error_code: null,
+      latest_client: LATEST_CLIENT,
+      update_available: false,
+      last_seen_at: null,
+      last_check_at: null,
+      check_started_at: null,
+      source_day: null,
+      active: true,
+      last_report_at: row.last_report_at ?? null,
+      days: Number(row.days) || 0,
+      today_tokens: Number(row.today_tokens) || 0,
+      total_tokens: Number(row.total_tokens) || 0,
+      today_credits: round6(row.today_credits),
+      total_credits: round6(row.total_credits),
+    }));
+  const device_list = [...agents, ...reportedOnly]
+    .sort((a, b) => Math.max(b.last_seen_at || 0, b.last_report_at || 0) - Math.max(a.last_seen_at || 0, a.last_report_at || 0));
+  return { ...(primary || { state:'unknown' }), supported:!!primary, devices, agents, device_list };
 }

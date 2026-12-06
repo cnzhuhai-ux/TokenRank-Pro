@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { SYNC_DIR, DEFAULT_DB, readConfig, writeConfig, normalizeUrl, normalizeToken, rejectSharedDirectory } from '../sync/config.js';
+import { SYNC_DIR, DEFAULT_DB, readConfig, writeConfig, normalizeUrl, normalizeToken, rejectSharedDirectory, ensureDeviceIdentity } from '../sync/config.js';
 import { readDays, readLegacySettings } from '../sync/source.js';
 import { sync } from '../sync/report.js';
 import { acquireLock } from '../sync/lock.js';
@@ -16,7 +16,7 @@ const args = process.argv.slice(2), options = {}, positional = [];
 try {
 for (let i = 0; i < args.length; i++) {
   if (['--db', '--app-root'].includes(args[i])) { if (!args[i + 1]) throw new Error(`${args[i]} 缺少参数`); options[args[i].slice(2)] = args[++i]; }
-  else if (['--full', '--dry-run', '--purge-data', '--help', '--version'].includes(args[i])) options[args[i].slice(2)] = true;
+  else if (['--full', '--dry-run', '--purge-data', '--new-device', '--help', '--version'].includes(args[i])) options[args[i].slice(2)] = true;
   else if (args[i].startsWith('--')) throw new Error(`未知选项：${args[i]}`);
   else positional.push(args[i]);
 }
@@ -24,9 +24,10 @@ for (let i = 0; i < args.length; i++) {
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const log = message => console.log(`[tokenrank] ${message}`);
 const help = `TokenRank 独立同步器 v${version}
-  connect <服务器> <接入码> [--db 路径]  只读原版统计库，配置写入 ~/.tokenrank
+  connect <服务器> <接入码> [--db 路径] [--new-device]
+                                        只读原版统计库，配置写入 ~/.tokenrank；--new-device 生成新设备标识
   rank push [--full] [--dry-run]          同步变化的日桶；--full 重传全部；--dry-run 只预览
-  rank status | rank off                查看状态 / 断开上报
+  rank status | rank off                查看状态（含本机设备标识） / 断开上报
   doctor [--db 路径]                     只读检查数据库结构和统计
   prepare-upstream                      检测原版，缺失时安装并完成首次采集
   start-upstream                        为本脚本新安装的原版配置独立采集后台
@@ -38,6 +39,7 @@ const help = `TokenRank 独立同步器 v${version}
   watch                                 前台持续同步（原版采集器须独立运行）
   uninstall [--purge-data]               断开并移除自己的自启；可清除自己的配置
 
+多台电脑可直接使用同一个接入码分别接入，每台自动分配独立设备标识，按账号每日自动累加。
 安装脚本检查官方最新稳定版；缺失时安装，有更新时升级重算并回传，不降级本机较新版本。
 日常同步只读原库；不会自动升级或卸载原版，也不改写原版程序。
 `;
@@ -69,14 +71,18 @@ async function main() {
     const token = normalizeToken(cmd === 'connect' ? third : legacy['rank.token']);
     const previous = readConfig();
     const same = previous.server === server && previous.token === token && previous.db_path === dbPath;
-    writeConfig({ ...previous, server, token, db_path: dbPath,
-      device_id: previous.device_id || legacy['rank.device_id'] || crypto.randomUUID(),
-      synced_days: same ? previous.synced_days || {} : {},
-      // A new credential may belong to a fresh account after deletion. Its first
-      // upload needs a full snapshot, even if this computer already speaks v2.
-      initial_sync_pending: same ? !!previous.initial_sync_pending : true,
-      replace_pending: same ? !!previous.replace_pending : false,
-      last_ok_at: same ? previous.last_ok_at || null : null,
+    const identity = ensureDeviceIdentity(
+      { ...previous, device_id: previous.device_id || legacy['rank.device_id'] || null },
+      { forceNew: !!options['new-device'], log },
+    );
+    const keepState = same && !identity.rotated;
+    writeConfig({ ...identity.config, server, token, db_path: dbPath,
+      synced_days: keepState ? previous.synced_days || {} : {},
+      // A new credential or rotated device identity needs a full snapshot,
+      // even if this computer already speaks v2.
+      initial_sync_pending: keepState ? !!previous.initial_sync_pending : true,
+      replace_pending: keepState ? !!previous.replace_pending : false,
+      last_ok_at: keepState ? previous.last_ok_at || null : null,
       last_error: null });
     const result = await push(); log(JSON.stringify(result));
   } else if (cmd === 'doctor') {
@@ -88,7 +94,9 @@ async function main() {
     console.log(JSON.stringify(await push(), null, 2));
   } else if ((cmd === 'rank' && sub === 'status') || cmd === 'status') {
     const c = readConfig();
+    const deviceId = typeof c.device_id === 'string' && c.device_id.trim() ? c.device_id.trim() : null;
     console.log(JSON.stringify({ version, connected: !!(c.server && c.token), server: c.server || null, source: c.db_path || DEFAULT_DB,
+      device_id: deviceId, device_short_id: deviceId ? deviceId.slice(0, 8) : null,
       read_only: true, synced_days: Object.keys(c.synced_days || {}).length, last_ok_at: c.last_ok_at || null, last_error: c.last_error || null,
       sync_health: readHealth(SYNC_DIR,c) }, null, 2));
   } else if ((cmd === 'rank' && sub === 'off') || cmd === 'off') {
