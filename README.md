@@ -4,7 +4,7 @@
 
 也支持**飞书**：自带机器人拉进飞书群，群里发「榜单」看排行、「加入」上榜，单聊发「绑定」接入电脑；一个飞书群同样对应一张榜，与微信版共用服务端。部署与用法见 [`docs/feishu.md`](docs/feishu.md)。
 
-整个项目开源，包括电脑端同步器、服务端和小程序：https://github.com/xmasdong/tokenrank
+整个项目开源，包括电脑端同步器、服务端、飞书机器人与网页端、小程序：https://github.com/cnzhuhai-ux/TokenRank-Pro （基于上游 [xmasdong/tokenrank](https://github.com/xmasdong/tokenrank) 持续扩展维护）。
 
 ## 服务端两种部署形态
 
@@ -27,7 +27,7 @@ node node-service.mjs
 
 ## 支持采集的终端
 
-采集分两层：统计内核 [token-watcher](https://github.com/luwill/token-watcher)（1.9.x，13 种 AI 编程工具）+ 本仓库在同步器内的补充采集。补充采集包括 Oort 系（[`client/sync/oort.js`](client/sync/oort.js)，详见 [`docs/oort-collection.md`](docs/oort-collection.md)）、WorkBuddy 各版本、DevEco Code、Genspark Code、ToCodex、独立 Cline / Roo Code、JoyCode、QoderWork、Kiro（点数）、TeleAgent 与 CodeArts Agent（[`client/sync/extra.js`](client/sync/extra.js)）、CodeBuddy 扩展日志（[`client/sync/codebuddy.js`](client/sync/codebuddy.js)）、Devin（Devin Desktop 本地会话与 Devin CLI，[`client/sync/devin.js`](client/sync/devin.js)）、Freehand Local MCP（[`client/sync/freehand-mcp.js`](client/sync/freehand-mcp.js)），以及 Trae（[`client/sync/trae.js`](client/sync/trae.js)，详见 [`docs/trae-collection.md`](docs/trae-collection.md)）。0.2.21 起，WorkBuddy / DevEco Code / Genspark Code 的数据目录在**全部本地磁盘**上发现，不只看系统盘；只读取目录名和统计库，跳过系统与缓存目录，并排除 token-watcher 已覆盖的位置，避免重复计数。0.2.22 起支持 Trae：由 Trae 本机扩展查询官方用量接口写出按天快照，同步器只读快照，不解密 Trae 的会话库。0.2.23 起 OortCloud AI Studio 内置助手（`oortcodex.oortcodex`）写在 `tasks/*/ui_messages.json` 的逐请求用量也会并入统计。一台电脑可同时安装任意多个，用量按天汇总、按工具分别展示。
+采集分两层：统计内核 [token-watcher](https://github.com/luwill/token-watcher)（1.8.3+，当前支持 1.10.x）+ 本仓库在同步器内的补充采集。补充采集包括 Oort 系（[`client/sync/oort.js`](client/sync/oort.js)，详见 [`docs/oort-collection.md`](docs/oort-collection.md)）、WorkBuddy 各版本、DevEco Code、Genspark Code、ToCodex、独立 Cline / Roo Code、JoyCode、QoderWork、Kiro（点数）、TeleAgent 与 CodeArts Agent（[`client/sync/extra.js`](client/sync/extra.js)）、CodeBuddy 扩展日志（[`client/sync/codebuddy.js`](client/sync/codebuddy.js)）、Devin（Devin Desktop 本地会话与 Devin CLI，[`client/sync/devin.js`](client/sync/devin.js)）、Freehand Local MCP（[`client/sync/freehand-mcp.js`](client/sync/freehand-mcp.js)），以及 Trae（[`client/sync/trae.js`](client/sync/trae.js)，详见 [`docs/trae-collection.md`](docs/trae-collection.md)）。0.2.21 起，WorkBuddy / DevEco Code / Genspark Code 的数据目录在**全部本地磁盘**上发现，不只看系统盘；只读取目录名和统计库，跳过系统与缓存目录，并排除 token-watcher 已覆盖的位置，避免重复计数。0.2.22 起支持 Trae：由 Trae 本机扩展查询官方用量接口写出按天快照，同步器只读快照，不解密 Trae 的会话库。0.2.23 起 OortCloud AI Studio 内置助手（`oortcodex.oortcodex`）写在 `tasks/*/ui_messages.json` 的逐请求用量也会并入统计。一台电脑可同时安装任意多个，用量按天汇总、按工具分别展示。
 
 **token-watcher 官方支持**
 
@@ -84,7 +84,7 @@ node node-service.mjs
 |---|---|---|
 | Trae CN | Trae 本机无明文用量明细（会话库 SQLCipher 加密）。由本机扩展复用登录态查询 Trae 官方用量接口，写出按天快照 `~/.trae-cn/credits-usage.json`，同步器只读该快照——不解密会话库、不读令牌文件、不注入进程 | ✅ 需自行安装扩展；token 与 credits 均有，接口、口径与排障见 [`docs/trae-collection.md`](docs/trae-collection.md) |
 
-同一个接入码可以同时接入多台电脑：服务端按设备分别保存日桶，同一天相加后进入榜单，单台设备重新上报只替换它自己的数据。
+同一个接入码可以同时接入多台电脑：客户端通过仅存本地的机器指纹（`machine_fingerprint`）自动避免跨机复制配置覆盖其他设备，服务端按 `(user_id, device_id)` 分别保存日桶与重建状态，同一天相加后进入榜单，单台设备重算或重新上报只替换它自己的数据，互不阻塞。
 
 <p align="center">
   <img src="miniprogram/assets/mini-program-code.jpg" width="220" alt="Token 群排名小程序码">
@@ -167,7 +167,8 @@ tokenrank rank push --full --dry-run
 
 | 目录 | 内容 |
 |---|---|
-| `client/sync` | 电脑端同步器（当前 0.2.35）：接入、只读同步、心跳、超时恢复、更新重算、备份清理；含 Oort 系工具补充采集（`client/sync/oort.js`，见 [`docs/oort-collection.md`](docs/oort-collection.md)）、WorkBuddy / DevEco Code / Genspark Code / ToCodex / 独立 Cline / JoyCode / QoderWork / Kiro / TeleAgent / CodeArts Agent 全盘补充采集（`client/sync/extra.js`）、CodeBuddy 扩展日志采集（`client/sync/codebuddy.js`）、Devin SQLite / JSONL 会话采集（`client/sync/devin.js`）与 Trae 快照采集（`client/sync/trae.js`，扩展源码在 `client/trae-extension`，见 [`docs/trae-collection.md`](docs/trae-collection.md)） |
+| `client/sync` | 电脑端同步器（当前 0.2.37）：接入、多设备指纹隔离、只读同步、心跳、超时恢复、更新重算、备份清理；含 Oort 系工具补充采集（`client/sync/oort.js`，见 [`docs/oort-collection.md`](docs/oort-collection.md)）、WorkBuddy / DevEco Code / Genspark Code / ToCodex / 独立 Cline / JoyCode / QoderWork / Kiro / TeleAgent / CodeArts Agent 全盘补充采集（`client/sync/extra.js`）、CodeBuddy 扩展日志采集（`client/sync/codebuddy.js`）、Devin SQLite / JSONL 会话采集（`client/sync/devin.js`）、Freehand Local MCP 调用与模型用量采集（`client/sync/freehand-mcp.js`）与 Trae 快照采集（`client/sync/trae.js`，扩展源码在 `client/trae-extension`，见 [`docs/trae-collection.md`](docs/trae-collection.md)） |
+| `deploy/k8s` | Node 单进程服务端的容器化构建（`Dockerfile`）与 Kubernetes 部署清单 |
 | `client/bin/tokenrank.js` | 同步器命令行入口 |
 | `server` | Cloudflare Worker、D1 表结构与迁移、安装和更新脚本；含飞书机器人（`server/src/feishu.js`）与 Node 单进程部署入口（`server/node-service.mjs` + `server/src/d1-node.mjs`） |
 | `miniprogram` | 原生微信小程序 |
@@ -207,7 +208,7 @@ node --test client/test-sync/*.test.mjs server/test/*.test.mjs miniprogram/test/
 
 ## 部署
 
-1. 新建数据库用 `server/schema.sql`；已有数据库只执行尚未执行过的迁移，当前最新 `0021_multi_device.sql`。`0009` 是注销并发保护，`0010` 新增心跳表，`0011` 为工具下的模型分布增加可选 JSON 列，`0012` 增加提醒预约和首次接入询问状态，`0013` 将常规提醒调整为昨日用量日报（不改用量），`0014` 仅增加私有邮箱登记表（不启用发信），`0015` 增加私有订阅记录表，`0016` 重建该表以支持六种币种，`0017` 增加按量充值记录表和订阅的 API Key 标记，`0018` / `0019` 增加飞书接入与头像缓存，`0020` 增加积分记录，`0021` 让一个接入码按设备分别保存状态并在同一天相加；必须先执行 `0021` 再部署多设备 Worker。当前正式库此前通过 SQL 文件逐项迁移，不要依赖 Wrangler 的迁移追踪表重跑全部迁移。
+1. 新建数据库用 `server/schema.sql`；已有数据库只执行尚未执行过的迁移，当前最新 `0027_per_device_rebuild.sql`。`0009` 是注销并发保护，`0010` 新增心跳表，`0011` 为工具下的模型分布与金额估算增加可选 JSON 列，`0012` 增加提醒预约和首次接入询问状态，`0013` 将常规提醒调整为昨日用量日报（不改用量），`0014` 仅增加私有邮箱登记表（不启用发信），`0015` 增加私有订阅记录表，`0016` 重建该表以支持六种币种，`0017` 增加按量充值记录表和订阅的 API Key 标记，`0018` / `0019` 增加飞书接入与头像缓存，`0020` 增加积分记录，`0021` 让一个接入码按设备分别保存状态并在同一天相加，`0022` 支持模型维度积分分项，`0023` 放开全量模型与工具×模型明细视图，`0024` / `0025` 增加成就体系与两阶段展示租期，`0026` 增加飞书渠道隔离提醒与自定义资料标记，`0027` 将历史重建与版本护栏按 `(user_id, device_id)` 隔离。当前正式库此前通过 SQL 文件逐项迁移，不要依赖 Wrangler 的迁移追踪表重跑全部迁移。
 2. `cd client && npm run pack:dist`，然后在 `server` 目录 `npx wrangler deploy`，安装包和脚本作为静态资源一起发布。
 3. 在 `miniprogram/utils/env.js` 填服务端 HTTPS 域名；微信后台配置 request、uploadFile 合法域名（与之一致）；在「用户隐私保护指引」里声明“收集你的昵称、头像”和“选中的照片或视频信息”（头像选择的兜底）；启用邮箱登记时同时说明邮箱的收集用途、可选性与删除方式。
 4. 上传小程序，真机验收后提交审核。
@@ -258,9 +259,27 @@ Windows PowerShell：
 npx wrangler d1 execute <数据库名> --remote --command "UPDATE users SET disabled_at = CAST(strftime('%s','now') AS INTEGER)*1000, disabled_reason = '原因' WHERE id = <用户ID>"
 ```
 
-## 致谢
+## 开源工程、开源协议与开源地址
 
-采集能力来自 [luwill/token-watcher](https://github.com/luwill/token-watcher)（MIT）。`client/` 最初从它 fork 而来，保留了原 LICENSE。
+本仓库自身代码以 **[MIT License](LICENSE)** 开源发布（地址：<https://github.com/cnzhuhai-ux/TokenRank-Pro>）。项目在构建、运行、静态内置或生态对接中涉及的开源工程、许可证与上游地址汇总如下：
+
+| 开源工程 | 版本 / 引入方式 | 在本项目中的用途 | 开源协议 | 开源地址 |
+|---|---|---|---|---|
+| **TokenRank** (`xmasdong/tokenrank`) | 上游基线仓库 | 微信小程序、Cloudflare Worker 服务端与只读同步器基础架构 | MIT | <https://github.com/xmasdong/tokenrank> |
+| **token-watcher** (`luwill/token-watcher`) | `>= 1.8.3`（当前 `1.10.x`，独立安装于用户目录） | 本机 AI 编程工具日志采集内核、SQLite 统计库维护及 API 价格/汇率估算（`client/` 早期源自其 fork，保留 [`client/LICENSE`](client/LICENSE)） | MIT | <https://github.com/luwill/token-watcher> |
+| **Node.js** (`nodejs/node`) | `>= 22.13`（容器镜像基于 `node:24.19-alpine`） | 客户端同步器（零第三方 npm 依赖）、Node 单进程服务端及内置 `node:sqlite` / `node:test` / `node:zlib` 运行时 | MIT | <https://github.com/nodejs/node> |
+| **SQLite** | `3.x`（经 `node:sqlite` 与 Cloudflare D1 调用） | 本机统计库只读查询与服务端关系型数据存储 | Public Domain | <https://www.sqlite.org/> |
+| **`@larksuiteoapi/node-sdk`** | `^1.76.0`（锁定 `1.76.0`，`server` 唯一生产依赖） | `server/node-service.mjs` 飞书机器人 WebSocket 长连接事件订阅与消息卡片推送 | MIT | <https://github.com/larksuite/node-sdk> |
+| **`qrcode-generator`** | `1.4.4`（内置于 `server/public/app/vendor/`，附 [`LICENSE.txt`](server/public/app/vendor/qrcode-generator-LICENSE.txt)） | 飞书网页端离线生成公开分享海报的二维码矩阵 | MIT | <https://github.com/kazuhikoarase/qrcode-generator> |
+| **Zstandard (`zstd`)** | `v1.5.7`（打包脚本校验 SHA-256 后由 `/dl/` 镜像，附 `zstd-LICENSE.txt`） | Windows 客户端解压 DSH 多帧 `.jsonl.zst` / `.jsonl.zstd` 会话日志 | BSD-3-Clause / GPL-2.0 双协议（按 BSD-3-Clause 分发） | <https://github.com/facebook/zstd> |
+| **Cloudflare Wrangler** (`workers-sdk`) | `^4.0.0`（仅 `server` 的 `devDependencies`） | Cloudflare Worker + D1 形态的本地联调与无服务器部署（不进入生产容器镜像） | MIT OR Apache-2.0 | <https://github.com/cloudflare/workers-sdk> |
+| **`@napi-rs/canvas`** | 外部可选（仅运行 `scripts/render-*.cjs` 时按需指定） | 命令行离线渲染分享封面、账单与成就海报预览图（不随仓库安装或分发） | MIT | <https://github.com/Brooooooklyn/canvas> |
+| **FreeHand (`freehand-ai`) & MCP TypeScript SDK** | 外部对接数据源（只读日志，不打包其代码） | `client/sync/freehand-mcp.js` 只读采集本机 Freehand Local MCP 调用日志与子任务模型用量 | MIT | <https://pypi.org/project/freehand-ai/> · <https://github.com/modelcontextprotocol/typescript-sdk> |
+
+**依赖许可证审计摘要**：
+- **客户端与前端（`client/`、`client/trae-extension/`、`miniprogram/`）**：零第三方运行时 npm 依赖；飞书网页端仅内置单个 MIT 协议的 `qrcode-generator-1.4.4.js` 并完整保留版权声明。
+- **服务端生产依赖（`server/`，`npm ci --omit=dev` 共 52 个包）**：含 `@larksuiteoapi/node-sdk` 及其传递依赖（`axios`、`ws`、`protobufjs`、`form-data`、`long` 等），许可证分布为 **40 MIT + 11 BSD-3-Clause + 1 Apache-2.0**，全部为宽松开源协议，无 GPL / AGPL 传染性运行时依赖。
+- **服务端开发依赖（`devDependencies`）**：仅用于本地测试与 Cloudflare Worker 部署工具链，`deploy/k8s/Dockerfile` 构建生产镜像时通过 `--omit=dev` 排除，不随生产环境分发。
 
 ## 协议
 
