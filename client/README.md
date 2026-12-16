@@ -155,9 +155,10 @@ token-watcher 1.8 首次迁移 Codex 去重键时，会在统计库里留下一�
 - **TeleAgent（0.2.30）**：OpenCode 分支（super-agent-code），`~/.local/share/TeleAgent/teleagent.db` 按 OpenCode 同构口径解析（data 列声明为 BLOB，读取时 CAST 成 TEXT）；未使用过的安装表为空，静默无数据。
 - **CodeArts Agent（0.2.30）**：华为的 OpenCode 分支，`~/.codeartsdoer` 各实例子目录的 `opencode.db` 同构解析，带模型名；cost 恒为 0（内部 MaaS 不计价），仅入库 token。
 - **Devin（0.2.33）**：Devin Desktop 本地会话与 Devin CLI 共用的会话库 `sessions.db`，逐请求四分量，详见下文「Devin 会话库采集（0.2.33）」。
+- **Freehand Local MCP**：只读本机 MCP 代理数据目录（Windows `%LOCALAPPDATA%\FreeHand\data`、macOS/Linux `~/.freehand/data` 或 `MCP_DATA_DIR`）中的 `calls.jsonl(.1)` 与 `usage.json`（轮转历史兜底），按北京时间分日并跳过 `public-check` 自检调用；优先记录显式模型名、`freehand_run` 子任务模型或具体客户端模型标识，无法获知具体模型时默认记为 `gemini-web`。
 - **容错**：每个文件或数据库单独捕获异常，损坏项写入同步日志后跳过，不影响其他来源和正常上报。数据目录只读，不修改任何产品文件。
 
-`TOKENRANK_OORT_DISABLE=1` 可关闭全部补充采集，`TOKENRANK_EXTRA_DISABLE=1` 只关闭 WorkBuddy / DevEco / Genspark Code / ToCodex / Cline / JoyCode / QoderWork / Kiro / TeleAgent / CodeArts 部分，`TOKENRANK_CODEBUDDY_DISABLE=1` 只关闭 CodeBuddy 部分，`TOKENRANK_DEVIN_DISABLE=1` 只关闭 Devin 部分。
+`TOKENRANK_OORT_DISABLE=1` 可关闭全部补充采集，`TOKENRANK_EXTRA_DISABLE=1` 只关闭 WorkBuddy / DevEco / Genspark Code / ToCodex / Cline / JoyCode / QoderWork / Kiro / TeleAgent / CodeArts 部分，`TOKENRANK_CODEBUDDY_DISABLE=1` 只关闭 CodeBuddy 部分，`TOKENRANK_DEVIN_DISABLE=1` 只关闭 Devin 部分，`TOKENRANK_FREEHAND_MCP_DISABLE=1` 只关闭 Freehand Local MCP 部分。
 
 **排查后明确不采的终端**（0.2.30 逐一排查本机数据后确认，结论存档于 [`../docs/prompts/`](../docs/prompts/)）：OpenCode 本体由原版覆盖；Zed 的 `threads.db` token 字段实测为空（zed.dev 云端计费）；豆包 / 豆包工作的用量在云端，本地只有编码 agent 的文件改动审计；Kimi 桌面端聊天与用量都在服务端，CLI（Kimi For Coding）由原版覆盖；OortCodex XP Edition 的会话 JSON 无 token 字段（主产品库已由 Oort 系采集）；CodeArts Space 内核同为 OpenCode，本机会话目录已被清空，待其重建后再评估；Comfy 本地是扩散模型图像生成，无 token 口径，云端用量不落本地。
 

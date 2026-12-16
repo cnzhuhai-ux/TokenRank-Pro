@@ -1,17 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { Store } from '../../token-watcher/src/store.js';
+import { findUpstream } from '../sync/upstream.js';
 import { DatabaseSync } from 'node:sqlite';
 
-test('clean rebuild ignores current cursors, removes stale derived rows and the orphaned Codex key archive, preserves settings and poller data, and repeats identically', t=>{
+test('clean rebuild ignores current cursors, removes stale derived rows and the orphaned Codex key archive, preserves settings and poller data, and repeats identically', async t=>{
   const temp=mkdtempSync(join(tmpdir(),'rank-clean-test-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
   const logs=join(temp,'sessions');mkdirSync(logs);const file=join(logs,'rollout-fixture.jsonl'), dbPath=join(temp,'copy.db');
-  const root=resolve(import.meta.dirname,'../../token-watcher'), helper=resolve(import.meta.dirname,'../sync/rebuild-worker.js');
+  const root=[resolve(import.meta.dirname,'../../token-watcher'),resolve(import.meta.dirname,'../../../token-watcher'),findUpstream()?.root].find(d=>d&&existsSync(join(d,'src/store.js')));if(!root)return t.skip('no token-watcher');const {Store}=await import(pathToFileURL(join(root,'src/store.js')).href);const helper=resolve(import.meta.dirname,'../sync/rebuild-worker.js');
   const ts=Date.parse('2026-01-01T00:00:00Z'), usage=(i,o)=>({input_tokens:i,cached_input_tokens:0,output_tokens:o,total_tokens:i+o});
   const tok=(ms,total,last)=>({timestamp:new Date(ts+ms).toISOString(),type:'event_msg',payload:{type:'token_count',info:{total_token_usage:total,last_token_usage:last}}});
   writeFileSync(file,[{timestamp:new Date(ts).toISOString(),type:'session_meta',payload:{id:'fixture'}},tok(3000,usage(100,10),usage(100,10)),tok(9000,usage(130,15),usage(30,5))].map(JSON.stringify).join('\n')+'\n');

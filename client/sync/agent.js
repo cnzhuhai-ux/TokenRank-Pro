@@ -8,6 +8,7 @@ export const TASK = 'TokenRankSync';
 export const entry = resolve(import.meta.dirname, '../bin/tokenrank.js');
 const xml = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
 const ps = text => "'" + String(text).replaceAll("'", "''") + "'";
+const uid = () => process.getuid?.() ?? 501;
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'pipe' });
 export function plist({ node = process.execPath, script = entry, dir = SYNC_DIR } = {}) {
   const args = [node, '--no-warnings', script, 'watch'];
@@ -60,8 +61,8 @@ export function installAgent({ dryRun = false, platform = process.platform, home
   if (platform === 'darwin') {
     mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true });
     writeFileSync(macPath, plist({ dir }));
-    try { runner('launchctl', ['bootout', `gui/${process.getuid()}/${LABEL}`]); } catch {}
-    runner('launchctl', ['bootstrap', `gui/${process.getuid()}`, macPath]);
+    try { runner('launchctl', ['bootout', `gui/${uid()}/${LABEL}`]); } catch {}
+    runner('launchctl', ['bootstrap', `gui/${uid()}`, macPath]);
   } else if (platform === 'win32') {
     writeFileSync(vbs, windowsScript());
     // AtLogOn starts a persistent read-only sync loop; only our dedicated task is touched.
@@ -84,7 +85,7 @@ export function installAgent({ dryRun = false, platform = process.platform, home
 }
 export function uninstallAgent({ platform = process.platform, home = homedir(), dir = SYNC_DIR, runner = run, log = console.warn } = {}) {
   if (platform === 'darwin') {
-    try { runner('launchctl', ['bootout', `gui/${process.getuid()}/${LABEL}`]); } catch {}
+    try { runner('launchctl', ['bootout', `gui/${uid()}/${LABEL}`]); } catch {}
     rmSync(join(home, 'Library', 'LaunchAgents', LABEL + '.plist'), { force: true });
   } else if (platform === 'win32') {
     // 重装场景下任务可能注册自提权上下文：注销被拒时退回 schtasks，再不行就给出
@@ -119,8 +120,8 @@ export function migrateLegacyAgent({ appRoot, home = homedir(), platform = proce
     mkdirSync(join(dir, 'migrations'), { recursive: true });
     copyFileSync(file, join(dir, 'migrations', `legacy-agent-${Date.now()}.plist`));
     let loaded = false;
-    try { runner('launchctl', ['print', `gui/${process.getuid()}/com.tokenwatcher.server`]); loaded = true; } catch {}
-    if (loaded) runner('launchctl', ['bootout', `gui/${process.getuid()}/com.tokenwatcher.server`]);
+    try { runner('launchctl', ['print', `gui/${uid()}/com.tokenwatcher.server`]); loaded = true; } catch {}
+    if (loaded) runner('launchctl', ['bootout', `gui/${uid()}/com.tokenwatcher.server`]);
     rmSync(file);
     writeConfig({ ...readConfig(dir), legacy_collector_retired: true }, dir);
   } else if (platform === 'win32') {

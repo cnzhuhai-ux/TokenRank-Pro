@@ -409,7 +409,7 @@ test('sync merges Devin supplemental days into the upstream report without netwo
   // 隔离 HOME 与补充源开关：只留 Devin，其余补充采集关闭。
   const keys = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME',
     'TOKENRANK_OORT_DISABLE', 'TOKENRANK_EXTRA_DISABLE', 'TOKENRANK_TRAE_DISABLE',
-    'TOKENRANK_CODEBUDDY_DISABLE', 'TOKENRANK_DEVIN_DISABLE', 'TOKENRANK_OFFLINE', 'TOKENMETER_OFFLINE'];
+    'TOKENRANK_CODEBUDDY_DISABLE', 'TOKENRANK_DEVIN_DISABLE', 'TOKENRANK_FREEHAND_MCP_DISABLE', 'TOKENRANK_OFFLINE', 'TOKENMETER_OFFLINE'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   t.after(() => { for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
@@ -423,6 +423,7 @@ test('sync merges Devin supplemental days into the upstream report without netwo
   process.env.TOKENRANK_EXTRA_DISABLE = '1';
   process.env.TOKENRANK_TRAE_DISABLE = '1';
   process.env.TOKENRANK_CODEBUDDY_DISABLE = '1';
+  process.env.TOKENRANK_FREEHAND_MCP_DISABLE = '1';
   delete process.env.TOKENRANK_DEVIN_DISABLE;
   delete process.env.TOKENRANK_OFFLINE;
   delete process.env.TOKENMETER_OFFLINE;

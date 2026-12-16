@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve, isAbsolute } from 'node:path';
 import { inspectUpstream, upstreamPrefix } from './upstream.js';
 
+const uid = () => process.getuid?.() ?? 501;
 const ps = value => "'" + String(value).replaceAll("'", "''") + "'";
 const real = path => { try { return realpathSync(path); } catch { return path; } };
 
@@ -48,7 +49,7 @@ export function updateServices({ home, dir, platform, found, runner, log = () =>
       const config = JSON.parse(runner('plutil', ['-convert', 'json', '-o', '-', file]));
       const args = config.ProgramArguments || [], isSync = label === 'com.tokenrank.sync';
       if (config.Label !== label) throw new Error(`${label} 的名称与配置不一致，尚未更改程序或数据`);
-      const target = `gui/${process.getuid()}/${label}`;
+      const target = `gui/${uid()}/${label}`;
       const loaded = () => {
         try { runner('launchctl', ['print', target]); return true; }
         catch (err) {
@@ -66,7 +67,7 @@ export function updateServices({ home, dir, platform, found, runner, log = () =>
       }
       const service = { name: label,
         stop() { if (loaded()) runner('launchctl', ['bootout', target]); },
-        start() { if (!loaded()) runner('launchctl', ['bootstrap', `gui/${process.getuid()}`, file]); },
+        start() { if (!loaded()) runner('launchctl', ['bootstrap', `gui/${uid()}`, file]); },
         check() { const status = String(runner('launchctl', ['print', target])); return /\bpid = \d+/.test(status); },
       };
       if (isSync) sync.push(service);

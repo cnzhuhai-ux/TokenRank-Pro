@@ -63,7 +63,7 @@ test('missing original installs pinned official package in user scope, scans the
   assert.deepEqual(startPreparedUpstream(f.options),{started:true});
   assert.ok(existsSync(join(f.home,'.config/systemd/user/token-watcher-for-tokenrank.service')));
   const count=f.calls.length;await prepareUpstream(f.options);startPreparedUpstream(f.options);assert.equal(f.calls.length,count);
-  assert.ok(readConfig(f.dir).upstream_entry.endsWith('bin/tokenwatcher.js'));
+  assert.ok(readConfig(f.dir).upstream_entry.match(/bin[\\/]tokenwatcher\.js$/));
 });
 
 test('database alone or legacy fork alias is not mistaken for an original package',async t=>{

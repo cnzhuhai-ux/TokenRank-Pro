@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 process.env.TOKENRANK_OORT_DISABLE = '1';
 process.env.TOKENRANK_TRAE_DISABLE = '1';
 process.env.TOKENRANK_DEVIN_DISABLE = '1';
+process.env.TOKENRANK_FREEHAND_MCP_DISABLE = '1';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';

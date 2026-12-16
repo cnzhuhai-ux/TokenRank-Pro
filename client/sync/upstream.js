@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync, renameSync, lstatSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync, renameSync, rmSync, lstatSync, mkdtempSync } from 'node:fs';
 import { join, dirname, resolve, delimiter } from 'node:path';
 import { homedir, totalmem, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -68,6 +68,7 @@ export async function resolveUpdate(fetcher = fetch) {
   }
   throw lastError || new Error('无法查询官方 npm 最新版本，尚未修改原版安装');
 }
+const uid = () => process.getuid?.() ?? 501;
 const ps = value => "'" + String(value).replaceAll("'", "''") + "'";
 
 /** Inspect package identity without executing a possibly old TokenRank alias. */
@@ -142,10 +143,11 @@ function saveState(prefix, state) {
  * 2) npmjs 失败时回退国内镜像重试。
  */
 function installUpstreamPackage({ npm, prefix, spec, runner, log }) {
-  const userConfig = join(mkdtempSync(join(tmpdir(), 'tokenrank-npmrc-')), 'npmrc');
+  const tempDir = mkdtempSync(join(tmpdir(), 'tokenrank-npmrc-')), userConfig = join(tempDir, 'npmrc');
   writeFileSync(userConfig, '');
   const registries = registryCandidates();
   let lastError = null;
+  try {
   for (const registry of registries) {
     try {
       runner(process.execPath, [npm, 'install', '--prefix', prefix, '--install-strategy=nested', '--no-audit', '--no-fund',
@@ -156,11 +158,12 @@ function installUpstreamPackage({ npm, prefix, spec, runner, log }) {
       if (registry !== registries.at(-1)) log(`从 ${registry} 安装失败，改用镜像重试…`);
     }
   }
-  const detail = String(lastError?.message || lastError || '');
+  } finally { rmSync(tempDir, { recursive: true, force: true }); }
+  const detail = String(lastError?.message || lastError || '').trim();
   const hint = /127\.0\.0\.1|ECONNREFUSED|proxy/i.test(detail)
     ? '；检测到本机代理或网络配置异常，可执行 npm config delete proxy && npm config delete https-proxy 后重试'
     : '';
-  throw new Error(`安装 token-watcher 失败${hint}`);
+  throw new Error(`安装 token-watcher 失败${detail ? `：${detail}` : ''}${hint}`, { cause: lastError });
 }
 
 /** Dependency preparation is explicit; the read-only upload loop never installs or starts upstream. */
@@ -234,14 +237,14 @@ export function startPreparedUpstream({ home = homedir(), platform = process.pla
           service = file;
         }
         let loaded = false;
-        try { runner('launchctl', ['print', `gui/${process.getuid()}/${label}`]); loaded = true; } catch {}
+        try { runner('launchctl', ['print', `gui/${uid()}/${label}`]); loaded = true; } catch {}
         if (loaded) {
           if (!existsSync(file)) throw new Error(`已有 ${label} 正在运行但无法确认入口，未替换`);
           writeConfig({ ...readConfig(dir), legacy_collector_retired: false }, dir);
           return { reused: true };
         }
       }
-      if (service) runner('launchctl', ['bootstrap', `gui/${process.getuid()}`, service]);
+      if (service) runner('launchctl', ['bootstrap', `gui/${uid()}`, service]);
       else runner(process.execPath, ['--no-warnings', found.entry, 'install-agent'], { stdio: 'inherit' });
       writeConfig({ ...readConfig(dir), legacy_collector_retired: false }, dir);
       log('旧版 TokenRank 采集服务已由现有原版接管；原版程序与统计库未覆盖。');
@@ -277,14 +280,14 @@ export function startPreparedUpstream({ home = homedir(), platform = process.pla
         else throw new Error(`已有 ${label} 配置，未覆盖；请确认原版服务入口后重试`);
       }
       let loaded = false;
-      try { runner('launchctl', ['print', `gui/${process.getuid()}/${label}`]); loaded = true; } catch {}
+      try { runner('launchctl', ['print', `gui/${uid()}/${label}`]); loaded = true; } catch {}
       if (loaded && !(label === 'com.tokenwatcher.server' && ownService)) throw new Error(`已有 ${label} 正在运行，未替换，请确认其归属`);
       if (loaded && label === 'com.tokenwatcher.server' && ownService) {
         state.collector = true; state.ready = true; saveState(prefix, state);
         log('原版采集服务已在运行，复用现有配置。'); return { reused: true };
       }
     }
-    if (ownService) runner('launchctl', ['bootstrap', `gui/${process.getuid()}`, ownService]);
+    if (ownService) runner('launchctl', ['bootstrap', `gui/${uid()}`, ownService]);
     else runner(process.execPath, ['--no-warnings', found.entry, 'install-agent'], { stdio: 'inherit' });
   } else if (platform === 'win32') {
     // Upstream 1.8.0 only provides launchd; wrap the unmodified serve command on Windows.

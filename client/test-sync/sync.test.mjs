@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 process.env.TOKENRANK_OORT_DISABLE = '1';
 process.env.TOKENRANK_TRAE_DISABLE = '1';
 process.env.TOKENRANK_DEVIN_DISABLE = '1';
+process.env.TOKENRANK_FREEHAND_MCP_DISABLE = '1';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -138,13 +139,11 @@ test('install and uninstall use isolated service names; dry run makes no changes
   const home=join(f.root,'home');
   installAgent({platform:'darwin',home,dir:f.dir,dryRun:true,runner,log(){}});
   assert.equal(existsSync(home),false);assert.equal(calls.length,0);
-  if(typeof process.getuid==='function'){
-    installAgent({platform:'darwin',home,dir:f.dir,runner,log(){}});
-    assert.ok(readFileSync(join(home,'Library','LaunchAgents',LABEL+'.plist'),'utf8').includes('bin/tokenrank.js'));
-    uninstallAgent({platform:'darwin',home,dir:f.dir,runner});
-    assert.ok(calls.every(c=>!JSON.stringify(c).includes('com.tokenwatcher')));
-    calls.length=0;
-  }
+  installAgent({platform:'darwin',home,dir:f.dir,runner,log(){}});
+  assert.ok(readFileSync(join(home,'Library','LaunchAgents',LABEL+'.plist'),'utf8').match(/bin[\\/]tokenrank\.js/));
+  uninstallAgent({platform:'darwin',home,dir:f.dir,runner});
+  assert.ok(calls.every(c=>!JSON.stringify(c).includes('com.tokenwatcher')));
+  calls.length=0;
   installAgent({platform:'win32',home,dir:f.dir,runner,log(){}});
   uninstallAgent({platform:'win32',home,dir:f.dir,runner});
   assert.ok(calls.every(c=>JSON.stringify(c).includes('TokenRankSync')));
@@ -206,7 +205,7 @@ test('shell installer stages package, keeps original service/data, installs isol
   writeFileSync(join(fakeBin,'launchctl'),'#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_SERVICES"\n',{mode:0o755});
   let reports=0;const server=createServer((req,res)=>{let body='';req.on('data',c=>body+=c);req.on('end',()=>{res.setHeader('content-type','application/json');if(req.url==='/registry/token-watcher/latest')return res.end(JSON.stringify({name:'token-watcher',version:'1.8.3'}));reports++;res.end(JSON.stringify({ok:true,accepted:JSON.parse(body).days.length}));});});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>{server.closeAllConnections();server.close();});
-  const project=new URL('../../',import.meta.url).pathname;
+  const project=fileURLToPath(new URL('../../',import.meta.url));
   const pkgPath=join(project,'server/public/dl/tokenrank-client-'+ADAPTER_VERSION+'.tar.gz'),pkgSha=join(f.root,'package.sha256');
   writeFileSync(pkgSha,createHash('sha256').update(readFileSync(pkgPath)).digest('hex')+'\n');
   const snapshot=readFileSync(f.path+'-wal');
@@ -238,7 +237,7 @@ if(cmd==='scan'){const folder=join(homedir(),'.tokenmeter');mkdirSync(folder,{re
     if(req.url==='/agent/heartbeat')return res.end(JSON.stringify({ok:true,accepted:true,server_time:Date.now()}));
     reports++;res.end(JSON.stringify({ok:true,accepted:JSON.parse(body).days.length}));});});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>{server.closeAllConnections();server.close();});
-  const project=new URL('../../',import.meta.url).pathname;
+  const project=fileURLToPath(new URL('../../',import.meta.url));
   const pkgPath=join(project,'server/public/dl/tokenrank-client-'+ADAPTER_VERSION+'.tar.gz'),pkgSha=join(f.root,'package.sha256');
   writeFileSync(pkgSha,createHash('sha256').update(readFileSync(pkgPath)).digest('hex')+'\n');
   const env={...process.env,HOME:home,PATH:bin+':/usr/bin:/bin',TOKENRANK_REGISTRY:`http://127.0.0.1:${server.address().port}/registry/`,TEST_PACKAGE:pkgPath,TEST_PACKAGE_SHA:pkgSha,TEST_TEMPLATE:template,TEST_ORIGINAL_ACTIONS:join(f.root,'actions.log')};
@@ -272,7 +271,7 @@ test('shell install over a pre-fix original uploads nothing and points to the up
   writeFileSync(join(fakeBin,'launchctl'),'#!/bin/sh\n[ "$1" = print ] && exit 113\nexit 0\n',{mode:0o755});
   let reports=0;const server=createServer((req,res)=>{res.setHeader('content-type','application/json');if(req.url==='/registry/token-watcher/latest')return res.end(JSON.stringify({name:'token-watcher',version:'1.8.3'}));reports++;res.end('{}');});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>{server.closeAllConnections();server.close();});
-  const project=new URL('../../',import.meta.url).pathname;
+  const project=fileURLToPath(new URL('../../',import.meta.url));
   const pkgPath=join(project,'server/public/dl/tokenrank-client-'+ADAPTER_VERSION+'.tar.gz'),pkgSha=join(f.root,'package.sha256');
   writeFileSync(pkgSha,createHash('sha256').update(readFileSync(pkgPath)).digest('hex')+'\n');
   const env={...process.env,HOME:home,PATH:fakeBin+':'+process.env.PATH,TOKENRANK_REGISTRY:`http://127.0.0.1:${server.address().port}/registry/`,TEST_PACKAGE:pkgPath,TEST_PACKAGE_SHA:pkgSha};

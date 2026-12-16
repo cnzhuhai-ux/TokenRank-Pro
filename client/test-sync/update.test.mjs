@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 process.env.TOKENRANK_OORT_DISABLE = '1';
 process.env.TOKENRANK_TRAE_DISABLE = '1';
 process.env.TOKENRANK_DEVIN_DISABLE = '1';
+process.env.TOKENRANK_FREEHAND_MCP_DISABLE = '1';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
@@ -51,7 +53,7 @@ function fixture(t, version = '1.8.0') {
         assert.equal(args.at(-1), FIXED_SOURCE); assert.ok(args.includes('--ignore-scripts')); assert.ok(args.includes('--install-strategy=nested'));
         pkg(join(args[args.indexOf('--prefix') + 1], 'node_modules/token-watcher'), '1.8.3'); return '';
       }
-      if (args.some(arg => arg.endsWith('/rebuild-worker.js'))) {
+      if (args.some(arg => /[\\/]rebuild-worker\.js$/.test(arg))) {
         actions.push('scan'); assert.equal(acquireLock(dir, 'sync'), null);
         if (flags.scan) throw new Error('scan failed');
         assert.equal(JSON.parse(readFileSync(join(root, 'package.json'))).version, version === '1.9.0' ? '1.9.0' : '1.8.3');
@@ -300,7 +302,7 @@ function macServicesFixture(f, configs, activeLabels) {
   const runner = (cmd, args) => {
     calls.push([cmd, args]);
     if (cmd === 'plutil') return readFileSync(args.at(-1), 'utf8');
-    const label = args.at(-1).split('/').at(-1).replace(/\.plist$/, '');
+    const label = args.at(-1).split(/[\\/]/).at(-1).replace(/\.plist$/, '');
     if (args[0] === 'print') {
       if (!active.has(label)) { const error = new Error('not loaded'); error.status = 113; throw error; }
       return 'pid = 123';
@@ -368,7 +370,7 @@ test('maintenance rescans and remembers the active source checkout, leaving an o
   const result = await updateAndResync({ ...f.options, platform: 'darwin', services: updateServices,
     runner(command, args) {
       if (['plutil', 'launchctl'].includes(command)) return m.runner(command, args);
-      if (args.some(arg => arg.endsWith('/rebuild-worker.js'))) {
+      if (args.some(arg => /[\\/]rebuild-worker\.js$/.test(arg))) {
         assert.equal(args.at(-2), realpathSync(root)); assert.notEqual(args.at(-1), realpathSync(f.dbPath));
         assert.match(args[0], /^--max-old-space-size=\d+$/);
         f.actions.push('scan');
@@ -439,7 +441,7 @@ test('Linux update checks the effective unit executable and preserves both unit 
   mkdirSync(join(f.dir, 'app/bin'), { recursive: true }); writeFileSync(syncEntry, '// sync');
   writeFileSync(join(f.dir, 'app/package.json'), '{"name":"tokenrank-client"}'); mkdirSync(unitDir, { recursive: true });
   const entries = { 'token-watcher-for-tokenrank.service': f.entry, 'tokenrank-sync.service': syncEntry };
-  for (const [name, entry] of Object.entries(entries)) writeFileSync(join(unitDir, name), `[Service]\nExecStart="node" "${entry}"\n`);
+  for (const [name, entry] of Object.entries(entries)) writeFileSync(join(unitDir, name), `[Service]\nExecStart="node" "${entry.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%')}"\n`);
   const calls = []; let unrelated = false;
   const runner = (cmd, args) => { calls.push([cmd, args]); return args.includes('show') ? unrelated ? '/unrelated' : entries[args[2]] : ''; };
   const options = { home: f.home, dir: f.dir, platform: 'linux', found: { entry: f.entry }, runner };
@@ -455,7 +457,7 @@ test('rescan helper treats upstream swallowed parse errors as failure, without l
   writeFileSync(join(root, 'package.json'), '{"type":"module"}');
   writeFileSync(join(root, 'src/store.js'), 'export class Store {close(){}}');
   writeFileSync(join(root, 'src/scanner.js'), 'export class Scanner {stats={dsh:{parse_errors:1,last_error:"2026-10-28T01:02:03.000Z ENOENT /Users/me/private-session-path.jsonl"}};async scanAll(){return {files:1}}}');
-  const result = spawnSync(process.execPath, ['--no-warnings', new URL('../sync/rescan-worker.js', import.meta.url).pathname, root, f.dbPath], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--no-warnings', fileURLToPath(new URL('../sync/rescan-worker.js', import.meta.url)), root, f.dbPath], { encoding: 'utf8' });
   assert.equal(result.status, 1); assert.match(result.stderr, /1 个文件扫描失败/); assert.doesNotMatch(result.stderr, /private-session-path/);
 });
 
